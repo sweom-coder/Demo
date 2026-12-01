@@ -8,6 +8,7 @@ public sealed class SettingsForm : Form
     private readonly TextBox _home = new() { Width = 420 };
     private readonly TextBox _regex = new() { Width = 330 };
     private readonly NumericUpDown _index = Num(0, 50);
+    private readonly TextBox _folders = new() { Width = 420, PlaceholderText = "예: 국토부, CSMS 심사 관련 (쉼표로 구분)" };
     private readonly TextBox _loginKw = new() { Width = 200, PlaceholderText = "예: login (선택)" };
     private readonly NumericUpDown _interval = Num(2, 120);
     private readonly NumericUpDown _start = Num(0, 24);
@@ -58,8 +59,10 @@ public sealed class SettingsForm : Form
         Full(Section("웹메일"));
         Row("웹메일 주소", _home);
         Row("안읽은 메일 수 패턴", Inline(_regex, Hint("순번"), _index));
+        Row("따로 알릴 메일함", _folders);
         Row("로그인 화면 주소 키워드", _loginKw);
-        Full(Hint("※ 패턴은 받은편지함 화면에서 [알림 기준 찾기]를 누르면 자동으로 채워집니다."));
+        Full(Hint("※ 패턴은 받은편지함 화면에서 [알림 기준 찾기]를 누르면 자동으로 채워집니다.\n" +
+                  "※ '따로 알릴 메일함'은 왼쪽 메일함 목록의 이름 그대로(앞 번호 제외) 적으세요. 그 메일함에 안읽은 메일이 늘면 따로 알립니다."));
 
         Full(Section("확인 주기"));
         Row("확인 간격", Inline(_interval, Hint("분")));
@@ -119,6 +122,7 @@ public sealed class SettingsForm : Form
         _regex.Text = _s.CountRegex;
         _index.Value = Math.Clamp(_s.CountIndex, 0, 50);
         _loginKw.Text = _s.LoginUrlKeyword;
+        _folders.Text = string.Join(", ", _s.Folders.Select(f => f.Name));
         _interval.Value = Math.Clamp(_s.IntervalMin, 2, 120);
         _start.Value = Math.Clamp(_s.ActiveStartHour, 0, 24);
         _end.Value = Math.Clamp(_s.ActiveEndHour, 0, 24);
@@ -149,6 +153,9 @@ public sealed class SettingsForm : Form
         _s.CountRegex = _regex.Text;
         _s.CountIndex = (int)_index.Value;
         _s.LoginUrlKeyword = _loginKw.Text.Trim();
+        var names = _folders.Text.Split(new[] { ',', '，', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct().ToList();
+        _s.Folders = names.Select(n => _s.Folders.FirstOrDefault(f => f.Name == n) ?? new FolderWatch { Name = n }).ToList();
         _s.IntervalMin = (int)_interval.Value;
         _s.ActiveStartHour = (int)_start.Value;
         _s.ActiveEndHour = (int)_end.Value;

@@ -112,6 +112,66 @@ public static class MailAnalyzer
 
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// 키워드(메일함 이름) 뒤의 안읽은 메일 수 패턴.
+    /// ① 같은 줄에서 최대 10자 안에 나오는 숫자(뒤에 숫자·/·.·: 가 붙으면 제외 — "33/1077통", 날짜 방지)
+    /// ② 바로 다음 줄에 숫자만 단독으로 있는 경우(배지 형태).
+    /// 다음 줄이 "- 2 KAIA" 처럼 다른 메일함이면 그 번호를 잡지 않는다.
+    /// </summary>
+    public static string CountPatternFor(string keywordRegex) =>
+        keywordRegex +
+        @"(?:[^\d\n]{0,10}?(\d{1,5})\)?(?![\d./:])|[^\S\n]*\n[^\S\n]*\(?(\d{1,5})\)?[^\S\n]*(?=\n|$))";
+
+    /// <summary>메일함 이름(예: "국토부", "CSMS 심사 관련")을 정규식으로. 띄어쓰기 차이는 무시.</summary>
+    public static string FolderPattern(string folderName) => CountPatternFor(FolderNamePattern(folderName));
+
+    /// <summary>"CSMS 심사관련" → 글자 사이 공백 유무를 무시하는 정규식.</summary>
+    public static string FolderNamePattern(string folderName) =>
+        string.Join(@"\s*", folderName.Where(c => !char.IsWhiteSpace(c)).Select(c => Regex.Escape(c.ToString())));
+
+    /// <summary>
+    /// 메일함 안읽은 수. framePath 가 있으면 그 프레임(메일함 목록) 안에서만 찾는다(메일 제목과 혼동 방지).
+    /// 메일함 이름은 보이는데 숫자가 없으면 0, 이름 자체가 안 보이면 null.
+    /// </summary>
+    public static int? ExtractFolderCount(PageSnapshot page, string folderName, string framePath)
+    {
+        if (string.IsNullOrWhiteSpace(folderName)) return null;
+        var hay = Haystack(page);
+        string scope;
+        if (!string.IsNullOrEmpty(framePath))
+        {
+            var fr = page.Frames?.FirstOrDefault(f => f.Path == framePath);
+            if (fr is null) return null;
+            scope = hay[fr.Start..Math.Min(fr.End, hay.Length)];
+        }
+        else
+        {
+            // 프레임 지정이 없으면 메일함 목록(‘보낸메일함’이 있는 프레임)에서만 찾는다
+            var tree = page.Frames?.FirstOrDefault(f =>
+                Regex.IsMatch(hay[f.Start..Math.Min(f.End, hay.Length)], @"보낸\s*(메일|편지)함", RegexOptions.None, RegexTimeout));
+            scope = tree is null ? hay : hay[tree.Start..Math.Min(tree.End, hay.Length)];
+        }
+
+        try
+        {
+            var m = new Regex(FolderPattern(folderName), RegexOptions.None, RegexTimeout).Match(scope);
+            if (m.Success) return FirstNumber(m);
+            return Regex.IsMatch(scope, FolderNamePattern(folderName), RegexOptions.None, RegexTimeout) ? 0 : null;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
+    }
+
+    private static int? FirstNumber(Match m)
+    {
+        for (int i = 1; i < m.Groups.Count; i++)
+            if (m.Groups[i].Success && int.TryParse(m.Groups[i].Value, out var n)) return n;
+        var digits = new string(m.Value.Where(char.IsDigit).ToArray());
+        return int.TryParse(digits, out var d) ? d : null;
+    }
+
     public static PageSnapshot ParseScriptResult(string json)
     {
         if (string.IsNullOrWhiteSpace(json) || json == "null")
@@ -163,10 +223,7 @@ public static class MailAnalyzer
         {
             var re = new Regex(pattern, RegexOptions.None, RegexTimeout);
             var m = re.Matches(Haystack(page)).ElementAtOrDefault(Math.Max(0, index));
-            if (m is null) return null;
-            var g = m.Groups.Count > 1 ? m.Groups[1].Value : m.Value;
-            var digits = new string(g.Where(char.IsDigit).ToArray());
-            return int.TryParse(digits, out var n) ? n : null;
+            return m is null ? null : FirstNumber(m);
         }
         catch (Exception e) when (e is ArgumentException or RegexMatchTimeoutException)
         {
@@ -229,8 +286,7 @@ public static class MailAnalyzer
         // 2) 키워드 바로 뒤의 숫자 — 예: "받은편지함 12", "안읽은 메일 3"
         foreach (var kw in Keywords)
         {
-            // 같은 줄(최대 10자 사이) 또는 바로 다음 줄 앞부분(배지 형태)의 숫자만 인정
-            var pattern = kw + @"[^\d\n]{0,10}?(?:\n[^\d\n]{0,4}?)?(\d{1,5})";
+            var pattern = CountPatternFor(kw);
             Regex re;
             try { re = new Regex(pattern, RegexOptions.None, RegexTimeout); }
             catch (ArgumentException) { continue; }
@@ -242,7 +298,7 @@ public static class MailAnalyzer
                 if (seenPos.Add(m.Index))
                 {
                     var label = Regex.Replace(m.Value, @"\s+", " ").Trim();
-                    result.Add(Make(label, pattern, i, int.Parse(m.Groups[1].Value), m.Index));
+                    result.Add(Make(label, pattern, i, FirstNumber(m) ?? 0, m.Index));
                 }
                 i++;
             }

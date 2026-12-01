@@ -77,6 +77,34 @@ var rjs = MailAnalyzer.BuildReloadFrameJs("1", "/left.do");
 Check("새로고침 JS: 최상위 금지 가드 포함", rjs.Contains("if(!p)return false") && rjs.Contains("w===window") && rjs.EndsWith("(\"1\",\"/left.do\")"), rjs);
 Check("새로고침 JS: 빈 경로", MailAnalyzer.BuildReloadFrameJs("", "").EndsWith("(\"\",\"\")"));
 
+// 8-2. 실제 공단 웹메일 화면 형태 (2026-12-01 스크린샷 기준)
+string Esc(string t) => System.Text.Json.JsonSerializer.Serialize(t);
+string Kotsa(string folders, string header) =>
+    "{\"u\":\"https://webmail.kotsa.or.kr/\",\"t\":\"한국교통안전공단\",\"pv\":false,\"pa\":false,\"f\":[" +
+    "{\"p\":\"\",\"u\":\"/\",\"x\":\"\"}," +
+    "{\"p\":\"0\",\"u\":\"/top.do\",\"x\":" + Esc("웹메일 33 주소록 웹폴더") + "}," +
+    "{\"p\":\"1\",\"u\":\"/left.do\",\"x\":" + Esc(folders) + "}," +
+    "{\"p\":\"2\",\"u\":\"/list.do\",\"x\":" + Esc(header) + "}]}";
+const string tree0 = "메일쓰기 내게쓰기\n받은메일함 33\n보낸메일함\n✔수신확인\n임시(예약)보관함\n청구서함\n스팸메일함 28\n휴지통\n내 메일함\n- 1 KATRI 커넥 19\n- 1 국토부\n- 2 KAIA KADIF\n- 3 업체\n- 4 복지 사내안내 2\n- 7 CSMS 심사 관련 55\n- 스팸 126";
+const string list0 = "받은메일함 33/1077통 안 읽은 메일 삭제 새로고침\n보낸사람 제목 날짜 크기\n국토부 협의 요청 3건 2026/12/01 16:56 202.63KB\nRE: 국토부 2026/11/30 13:45";
+var k0 = MailAnalyzer.ParseScriptResult(Kotsa(tree0, list0));
+var kc = MailAnalyzer.FindCandidates(k0);
+foreach (var c in kc) Console.WriteLine($"     공단 후보: {c.Count}통 ← {c.Label}");
+var kInbox = kc.FirstOrDefault(c => c.Label.StartsWith("받은메일함 33") && c.FramePath == "1");
+Check("공단: 받은메일함 33 (왼쪽 프레임)", kInbox is not null);
+Check("공단: 머리글 '33/1077통'은 후보 아님", !kc.Any(c => c.Label.Contains("1077")));
+Check("공단: 국토부 0통 (다음 줄 '- 2' 안 잡음)", MailAnalyzer.ExtractFolderCount(k0, "국토부", "1") == 0);
+Check("공단: 국토부 프레임 미지정 → 목록프레임 자동, 제목의 '3건' 안 잡음", MailAnalyzer.ExtractFolderCount(k0, "국토부", "") == 0);
+Check("공단: KATRI 커넥 19", MailAnalyzer.ExtractFolderCount(k0, "KATRI 커넥", "1") == 19);
+Check("공단: CSMS 심사관련(띄어쓰기 달라도) 55", MailAnalyzer.ExtractFolderCount(k0, "CSMS 심사관련", "1") == 55);
+Check("공단: 없는 메일함 → null", MailAnalyzer.ExtractFolderCount(k0, "없는함", "1") is null);
+var k1 = MailAnalyzer.ParseScriptResult(Kotsa(tree0.Replace("- 1 국토부", "- 1 국토부 2").Replace("받은메일함 33", "받은메일함 34"), list0));
+Check("공단: 국토부 2통 도착", MailAnalyzer.ExtractFolderCount(k1, "국토부", "1") == 2);
+Check("공단: 받은메일함 34", MailAnalyzer.Analyze(k1, new AppSettings { CountRegex = kInbox!.Pattern, CountIndex = kInbox.Index }).Count == 34);
+var k2 = MailAnalyzer.ParseScriptResult(Kotsa(tree0.Replace("받은메일함 33", "받은메일함"), list0));
+Check("공단: 받은메일함 0통(숫자 숨김) → 다음 줄 '보낸메일함' 안 잡음",
+    MailAnalyzer.Analyze(k2, new AppSettings { CountRegex = kInbox.Pattern, CountIndex = kInbox.Index, MissingAsZero = true }).Count == 0);
+
 // 9. 시간대·세션 만료
 var hs = new AppSettings { ActiveStartHour = 7, ActiveEndHour = 21 };
 Check("시간대 안 (9시)", hs.InActiveHours(new DateTime(2026, 12, 1, 9, 0, 0)));

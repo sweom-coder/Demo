@@ -227,6 +227,7 @@ public sealed class MainForm : Form
         _lastAttempt = now;
         _status.Text = "새 메일 확인 중…";
         CheckResult r;
+        PageSnapshot? page = null;
         try
         {
             // 목록 프레임만 새로고침 — 최상위는 건드리지 않음.
@@ -238,7 +239,8 @@ public sealed class MainForm : Form
                 if (reloaded == "true")
                     await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(_s.RenderWaitSec, 1, 30)));
             }
-            var page = MailAnalyzer.ParseScriptResult(await core.ExecuteScriptAsync(MailAnalyzer.ExtractJs));
+            page = MailAnalyzer.ParseScriptResult(await core.ExecuteScriptAsync(MailAnalyzer.ExtractJs));
+            TryAutoSetup(page);
             r = MailAnalyzer.Analyze(page, _s);
         }
         catch (Exception ex)
@@ -253,9 +255,7 @@ public sealed class MainForm : Form
             case CheckStatus.Ok:
                 _s.SessionNotified = false;
                 _s.LoginAt ??= DateTime.Now;
-                if (_s.LastCount >= 0 && r.Count > _s.LastCount)
-                    Notify("새 메일 " + (r.Count - _s.LastCount) + "통", $"안읽은 메일 {r.Count}통", ToolTipIcon.Info);
-                _s.LastCount = r.Count;
+                NotifyNewMail(r, page!);
                 SetTrayIcon(r.Count);
                 break;
             case CheckStatus.LoginRequired:
@@ -272,9 +272,63 @@ public sealed class MainForm : Form
         UpdateStatus();
 
         if (manual)
-            MessageBox.Show(this, r.Message, "확인 결과", MessageBoxButtons.OK,
+            MessageBox.Show(this, r.Message + FolderSummary(), "확인 결과", MessageBoxButtons.OK,
                 r.Status == CheckStatus.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
+
+    /// <summary>
+    /// 알림 기준이 아직 없으면, 메일함 목록 프레임의 '받은메일함 N'을 찾아 자동으로 기준을 잡는다
+    /// (공단 웹메일 구조 기준. 못 찾으면 [알림 기준 찾기]로 직접 지정).
+    /// </summary>
+    private void TryAutoSetup(PageSnapshot page)
+    {
+        if (!string.IsNullOrWhiteSpace(_s.CountRegex)) return;
+        var c = MailAnalyzer.FindCandidates(page).FirstOrDefault(x =>
+            x.FramePath != "" && (x.Label.StartsWith("받은메일함") || x.Label.StartsWith("받은편지함")));
+        if (c is null) return;
+        _s.CountRegex = c.Pattern;
+        _s.CountIndex = c.Index;
+        _s.RefreshFramePath = c.FramePath;
+        _s.RefreshFrameUrl = c.FrameUrl;
+        _s.Save();
+    }
+
+    /// <summary>받은메일함·감시 메일함의 안읽은 수가 늘었으면 한 번에 알린다.</summary>
+    private void NotifyNewMail(CheckResult r, PageSnapshot page)
+    {
+        var parts = new List<string>();
+        var folderHits = new List<string>();
+        int total = 0;
+        if (_s.LastCount >= 0 && r.Count > _s.LastCount)
+        {
+            parts.Add($"받은메일함 +{r.Count - _s.LastCount}");
+            total += r.Count - _s.LastCount;
+        }
+        _s.LastCount = r.Count;
+
+        foreach (var f in _s.Folders)
+        {
+            var n = MailAnalyzer.ExtractFolderCount(page, f.Name, _s.RefreshFramePath);
+            if (n is not { } c) continue; // 메일함이 화면에 안 보이면 이번엔 건너뜀
+            if (f.LastCount >= 0 && c > f.LastCount)
+            {
+                parts.Add($"{f.Name} +{c - f.LastCount}");
+                folderHits.Add(f.Name);
+                total += c - f.LastCount;
+            }
+            f.LastCount = c;
+        }
+
+        if (parts.Count == 0) return;
+        var title = folderHits.Count > 0
+            ? $"[{string.Join(", ", folderHits)}] 새 메일"
+            : $"새 메일 {total}통";
+        Notify(title, string.Join(", ", parts) + $"  (받은메일함 안읽음 {r.Count}통)", ToolTipIcon.Info);
+    }
+
+    private string FolderSummary() =>
+        _s.Folders.Count == 0 ? "" :
+        "\n" + string.Join("\n", _s.Folders.Select(f => $"· {f.Name}: {(f.LastCount >= 0 ? f.LastCount + "통" : "확인 안 됨")}"));
 
     // ───────────────────────── 로그아웃 ─────────────────────────
 

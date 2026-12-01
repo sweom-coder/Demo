@@ -19,6 +19,8 @@ public sealed class AppSettings
     public string RefreshFramePath { get; set; } = "";
     public string RefreshFrameUrl { get; set; } = "";
     public string LoginUrlKeyword { get; set; } = "";
+    /// <summary>받은메일함 외에 따로 감시할 메일함(예: 국토부). 이름과 마지막으로 본 안읽은 수.</summary>
+    public List<FolderWatch> Folders { get; set; } = new() { new FolderWatch { Name = "국토부" } };
     public int IntervalMin { get; set; } = 5;
     public int ActiveStartHour { get; set; } = 0;
     public int ActiveEndHour { get; set; } = 24;
@@ -79,4 +81,10 @@ public sealed class AppSettings
 
     public bool SessionExpired(DateTime now) =>
         MaxSessionHours > 0 && LoginAt is { } t && now - t > TimeSpan.FromHours(MaxSessionHours);
+}
+
+public sealed class FolderWatch
+{
+    public string Name { get; set; } = "";
+    public int LastCount { get; set; } = -1;
 }
