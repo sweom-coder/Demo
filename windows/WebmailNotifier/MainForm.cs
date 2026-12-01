@@ -277,12 +277,13 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// 알림 기준이 아직 없으면, 메일함 목록 프레임의 '받은메일함 N'을 찾아 자동으로 기준을 잡는다
+    /// 알림 기준이 아직 없거나 새로고침 프레임 정보가 없으면, 메일함 목록 프레임의 '받은메일함 N'을 찾아 자동으로 기준을 잡는다
     /// (공단 웹메일 구조 기준. 못 찾으면 [알림 기준 찾기]로 직접 지정).
     /// </summary>
     private void TryAutoSetup(PageSnapshot page)
     {
-        if (!string.IsNullOrWhiteSpace(_s.CountRegex)) return;
+        // 기준이 없거나, 이전 버전(v0.1)에서 잡아 새로고침할 프레임 정보가 없으면 다시 잡는다
+        if (!string.IsNullOrWhiteSpace(_s.CountRegex) && !string.IsNullOrEmpty(_s.RefreshFramePath)) return;
         var c = MailAnalyzer.FindCandidates(page).FirstOrDefault(x =>
             x.FramePath != "" && (x.Label.StartsWith("받은메일함") || x.Label.StartsWith("받은편지함")));
         if (c is null) return;
