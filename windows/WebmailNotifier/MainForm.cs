@@ -263,6 +263,7 @@ public sealed class MainForm : Form
                 if (!manual && !_s.SessionNotified)
                 {
                     Notify("로그인이 필요합니다", "업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
+                    SendPhone("🔒 업무메일 로그인이 필요합니다.\n세션이 끊겼습니다. PC에서 다시 로그인해 주세요.", isStatus: true);
                     _s.SessionNotified = true;
                 }
                 break;
@@ -325,6 +326,7 @@ public sealed class MainForm : Form
             ? $"[{string.Join(", ", folderHits)}] 새 메일"
             : $"새 메일 {total}통";
         Notify(title, string.Join(", ", parts) + $"  (받은메일함 안읽음 {r.Count}통)", ToolTipIcon.Info);
+        SendPhone(Telegram.NewMailMessage(folderHits, parts, r.Count), isStatus: false);
     }
 
     private string FolderSummary() =>
@@ -402,6 +404,7 @@ public sealed class MainForm : Form
         {
             Notify("다시 로그인해 주세요",
                 $"보안을 위해 로그인 후 {_s.MaxSessionHours}시간이 지나 자동 로그아웃했습니다.", ToolTipIcon.Warning);
+            SendPhone($"🔒 보안을 위해 로그인 후 {_s.MaxSessionHours}시간이 지나 업무메일에서 자동 로그아웃했습니다.", isStatus: true);
             _s.SessionNotified = true;
         }
         _s.LastStatus = "최대 로그인 유지시간이 지나 로그아웃됨";
@@ -530,6 +533,18 @@ public sealed class MainForm : Form
         Close();
     }
 
+    /// <summary>휴대폰(텔레그램)으로 한 줄 알림. 실패해도 프로그램 동작에는 영향 없음.</summary>
+    private async void SendPhone(string text, bool isStatus)
+    {
+        if (!_s.TelegramEnabled || (isStatus && !_s.TelegramStatusAlerts)) return;
+        var token = SecretStore.Unprotect(_s.TelegramTokenProtected);
+        if (token.Length == 0 || _s.TelegramChatId.Length == 0) return;
+        var r = await Telegram.SendAsync(token, _s.TelegramChatId, text);
+        _s.LastPhoneError = r.Ok ? "" : $"{DateTime.Now:MM-dd HH:mm} {r.Error}";
+        _s.Save();
+        UpdateStatus();
+    }
+
     private void Notify(string title, string text, ToolTipIcon icon)
     {
         _tray.BalloonTipTitle = title;
@@ -558,6 +573,7 @@ public sealed class MainForm : Form
         if (_s.LoginAt is { } l && _s.MaxSessionHours > 0)
             parts.Add($"자동 로그아웃 {l.AddHours(_s.MaxSessionHours):MM-dd HH:mm}");
         if (string.IsNullOrWhiteSpace(_s.CountRegex)) parts.Add("알림 기준 미설정 → 받은편지함에서 [알림 기준 찾기]");
+        if (_s.TelegramEnabled) parts.Add(_s.LastPhoneError.Length == 0 ? "휴대폰 알림 켜짐" : "휴대폰 알림 실패: " + _s.LastPhoneError);
         _status.Text = string.Join("   |   ", parts);
     }
 }

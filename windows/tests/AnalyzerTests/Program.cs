@@ -105,6 +105,18 @@ var k2 = MailAnalyzer.ParseScriptResult(Kotsa(tree0.Replace("받은메일함 33"
 Check("공단: 받은메일함 0통(숫자 숨김) → 다음 줄 '보낸메일함' 안 잡음",
     MailAnalyzer.Analyze(k2, new AppSettings { CountRegex = kInbox.Pattern, CountIndex = kInbox.Index, MissingAsZero = true }).Count == 0);
 
+// 8-3. 텔레그램 응답 해석·메시지 형식
+var upd = "{\"ok\":true,\"result\":[{\"update_id\":1,\"message\":{\"chat\":{\"id\":-100123,\"type\":\"group\"}}}," +
+          "{\"update_id\":2,\"message\":{\"chat\":{\"id\":987654321,\"first_name\":\"테스트\",\"type\":\"private\"},\"text\":\"/start\"}}]}";
+Check("텔레그램: 개인대화 Chat ID 찾기", WebmailNotifier.Telegram.ParseChatIdFromUpdates(upd).chatId == "987654321");
+Check("텔레그램: 메시지 없음 안내", WebmailNotifier.Telegram.ParseChatIdFromUpdates("{\"ok\":true,\"result\":[]}").chatId is null);
+Check("텔레그램: 전송 성공 해석", WebmailNotifier.Telegram.ParseOk("{\"ok\":true,\"result\":{}}").Ok);
+var bad = WebmailNotifier.Telegram.ParseOk("{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: chat not found\"}");
+Check("텔레그램: chat not found → 안내문", !bad.Ok && bad.Error.Contains("/start"));
+var msg = WebmailNotifier.Telegram.NewMailMessage(new[] { "국토부" }, new[] { "국토부 +1" }, 34);
+Console.WriteLine("     메시지 예시: " + msg.Replace("\n", " / "));
+Check("텔레그램: 메시지에 메일함·수만", msg.Contains("[국토부] 새 메일") && msg.Contains("34통"));
+
 // 9. 시간대·세션 만료
 var hs = new AppSettings { ActiveStartHour = 7, ActiveEndHour = 21 };
 Check("시간대 안 (9시)", hs.InActiveHours(new DateTime(2026, 12, 1, 9, 0, 0)));

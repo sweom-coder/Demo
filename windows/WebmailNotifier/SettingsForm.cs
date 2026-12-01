@@ -19,6 +19,10 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _enabled = new() { Text = "새 메일 자동 확인 사용", AutoSize = true };
     private readonly CheckBox _closeToTray = new() { Text = "창을 닫으면 트레이에서 계속 실행", AutoSize = true };
     private readonly CheckBox _autoStart = new() { Text = "윈도우 시작 시 자동 실행 (트레이로)", AutoSize = true };
+    private readonly CheckBox _tgEnabled = new() { Text = "새 메일이 오면 텔레그램으로도 알림", AutoSize = true };
+    private readonly TextBox _tgToken = new() { Width = 330, UseSystemPasswordChar = true, PlaceholderText = "BotFather가 알려준 봇 토큰" };
+    private readonly TextBox _tgChat = new() { Width = 160, PlaceholderText = "[찾기]로 자동 입력" };
+    private readonly CheckBox _tgStatus = new() { Text = "로그인 필요·자동 로그아웃도 휴대폰으로 알림", AutoSize = true };
 
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "WebmailNotifier";
@@ -78,6 +82,35 @@ public sealed class SettingsForm : Form
         Full(logout);
         Full(Hint("이 프로그램은 아이디·비밀번호·OTP를 저장하지 않습니다. 로그인은 항상 직접 합니다."));
 
+        Full(Section("휴대폰 알림 (텔레그램)"));
+        var findChat = new Button { Text = "찾기", AutoSize = true };
+        var testSend = new Button { Text = "테스트 메시지 보내기", AutoSize = true };
+        var showToken = new CheckBox { Text = "보기", AutoSize = true, Padding = new Padding(0, 4, 0, 0) };
+        showToken.CheckedChanged += (_, _) => _tgToken.UseSystemPasswordChar = !showToken.Checked;
+        findChat.Click += async (_, _) =>
+        {
+            findChat.Enabled = false;
+            var (id, info) = await Telegram.FindChatIdAsync(_tgToken.Text);
+            findChat.Enabled = true;
+            if (id is not null) _tgChat.Text = id;
+            MessageBox.Show(this, info, "Chat ID 찾기", MessageBoxButtons.OK, id is null ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+        };
+        testSend.Click += async (_, _) =>
+        {
+            testSend.Enabled = false;
+            var r = await Telegram.SendAsync(_tgToken.Text, _tgChat.Text, "✅ 업무메일 알리미 연결 확인\n새 메일이 오면 이 대화로 알려 드립니다.");
+            testSend.Enabled = true;
+            MessageBox.Show(this, r.Ok ? "보냈습니다. 휴대폰 텔레그램에서 알림이 왔는지 확인하세요." : "보내지 못했습니다.\n" + r.Error,
+                "테스트", MessageBoxButtons.OK, r.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        };
+        Full(_tgEnabled);
+        Row("봇 토큰", Inline(_tgToken, showToken));
+        Row("Chat ID", Inline(_tgChat, findChat, testSend));
+        Full(_tgStatus);
+        Full(Hint("① 텔레그램에서 @BotFather → /newbot 으로 봇을 만들고 토큰을 붙여넣기\n" +
+                  "② 휴대폰에서 만든 봇을 찾아 [시작] → ③ [찾기] → ④ [테스트 메시지 보내기]\n" +
+                  "※ 보내는 내용은 메일함 이름과 메일 수뿐입니다(보낸 사람·제목·본문 제외)."));
+
         Full(Section("실행"));
         Full(_closeToTray);
         Full(_autoStart);
@@ -132,10 +165,19 @@ public sealed class SettingsForm : Form
         _enabled.Checked = _s.Enabled;
         _closeToTray.Checked = _s.CloseToTray;
         _autoStart.Checked = IsAutoStart();
+        _tgEnabled.Checked = _s.TelegramEnabled;
+        _tgToken.Text = SecretStore.Unprotect(_s.TelegramTokenProtected);
+        _tgChat.Text = _s.TelegramChatId;
+        _tgStatus.Checked = _s.TelegramStatusAlerts;
     }
 
     private void SaveAndClose()
     {
+        if (_tgEnabled.Checked && (_tgToken.Text.Trim().Length == 0 || _tgChat.Text.Trim().Length == 0))
+        {
+            MessageBox.Show(this, "텔레그램 알림을 켜려면 봇 토큰과 Chat ID가 필요합니다.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
         if (!MailAnalyzer.IsValidPattern(_regex.Text, out var err))
         {
             MessageBox.Show(this, "패턴(정규식)이 올바르지 않습니다.\n" + err, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -165,6 +207,10 @@ public sealed class SettingsForm : Form
         _s.Enabled = _enabled.Checked;
         _s.CloseToTray = _closeToTray.Checked;
         SetAutoStart(_autoStart.Checked);
+        _s.TelegramEnabled = _tgEnabled.Checked;
+        _s.TelegramTokenProtected = SecretStore.Protect(_tgToken.Text.Trim());
+        _s.TelegramChatId = _tgChat.Text.Trim();
+        _s.TelegramStatusAlerts = _tgStatus.Checked;
         DialogResult = DialogResult.OK;
         Close();
     }

@@ -30,6 +30,14 @@ public sealed class AppSettings
     public bool Enabled { get; set; } = true;
     public bool CloseToTray { get; set; } = true;
 
+    // ── 휴대폰 알림 (텔레그램) ──
+    public bool TelegramEnabled { get; set; }
+    /// <summary>봇 토큰. DPAPI(현재 윈도우 사용자)로 암호화한 값만 저장.</summary>
+    public string TelegramTokenProtected { get; set; } = "";
+    public string TelegramChatId { get; set; } = "";
+    public bool TelegramStatusAlerts { get; set; } = true;
+    public string LastPhoneError { get; set; } = "";
+
     // ── 상태 ──
     public DateTime? LoginAt { get; set; }
     public int LastCount { get; set; } = -1;

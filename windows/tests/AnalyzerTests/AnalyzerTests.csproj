@@ -8,5 +8,6 @@
   <ItemGroup>
     <Compile Include="../../WebmailNotifier/MailAnalyzer.cs" />
     <Compile Include="../../WebmailNotifier/AppSettings.cs" />
+    <Compile Include="../../WebmailNotifier/Telegram.cs" />
   </ItemGroup>
 </Project>
