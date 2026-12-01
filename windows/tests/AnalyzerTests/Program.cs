@@ -60,6 +60,23 @@ Check("잘못된 정규식 → null", MailAnalyzer.ExtractCount(inbox, "(\\d+", 
 var snap = MailAnalyzer.ParseScriptResult("{\"u\":\"https://m/x\",\"t\":\"받은편지함 (2)\",\"b\":\"본문\\n받은편지함 2\",\"pv\":false,\"pa\":true}");
 Check("JSON 파싱", snap.Title == "받은편지함 (2)" && snap.PwAny && !snap.PwVisible && snap.Text.Contains('\n'));
 
+// 8-1. 프레임형(frameset) 결과 → 숫자가 든 프레임 식별
+var fjson = "{\"u\":\"https://webmail.kotsa.or.kr/\",\"t\":\"웹메일\",\"pv\":false,\"pa\":false,\"f\":[" +
+    "{\"p\":\"\",\"u\":\"/\",\"x\":\"\"}," +
+    "{\"p\":\"0\",\"u\":\"/top.do\",\"x\":\"이해충돌 신고 URL 로그아웃\"}," +
+    "{\"p\":\"1\",\"u\":\"/left.do\",\"x\":\"메일쓰기\\n받은편지함 4\\n보낸편지함\"}," +
+    "{\"p\":\"2\",\"u\":\"/list.do\",\"x\":\"메일제목 날짜 크기\\n2026/12/01 16:56 202.63KB\"}]}";
+var fs = MailAnalyzer.ParseScriptResult(fjson);
+var fc = MailAnalyzer.FindCandidates(fs);
+foreach (var c in fc) Console.WriteLine($"     프레임 후보: {c.Label} | path={c.FramePath} url={c.FrameUrl}");
+var inboxCand = fc.FirstOrDefault(c => c.Label.StartsWith("받은편지함 4"));
+Check("프레임: 받은편지함 4 → 프레임 1(/left.do)", inboxCand is { FramePath: "1", FrameUrl: "/left.do", Count: 4 }, inboxCand?.ToString() ?? "null");
+var fset = new AppSettings { CountRegex = inboxCand!.Pattern, CountIndex = inboxCand.Index };
+Check("프레임: 재확인 4통", MailAnalyzer.Analyze(fs, fset).Count == 4);
+var rjs = MailAnalyzer.BuildReloadFrameJs("1", "/left.do");
+Check("새로고침 JS: 최상위 금지 가드 포함", rjs.Contains("if(!p)return false") && rjs.Contains("w===window") && rjs.EndsWith("(\"1\",\"/left.do\")"), rjs);
+Check("새로고침 JS: 빈 경로", MailAnalyzer.BuildReloadFrameJs("", "").EndsWith("(\"\",\"\")"));
+
 // 9. 시간대·세션 만료
 var hs = new AppSettings { ActiveStartHour = 7, ActiveEndHour = 21 };
 Check("시간대 안 (9시)", hs.InActiveHours(new DateTime(2026, 12, 1, 9, 0, 0)));

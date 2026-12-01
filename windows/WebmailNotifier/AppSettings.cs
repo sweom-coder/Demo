@@ -13,9 +13,11 @@ public sealed class AppSettings
     public const string DefaultHomeUrl = "https://webmail.kotsa.or.kr/";
 
     public string HomeUrl { get; set; } = DefaultHomeUrl;
-    public string CheckUrl { get; set; } = "";
     public string CountRegex { get; set; } = "";
     public int CountIndex { get; set; }
+    /// <summary>새로고침할 하위 프레임 경로(예: "1")와 그 프레임의 주소 경로. 최상위는 절대 새로고침하지 않음.</summary>
+    public string RefreshFramePath { get; set; } = "";
+    public string RefreshFrameUrl { get; set; } = "";
     public string LoginUrlKeyword { get; set; } = "";
     public int IntervalMin { get; set; } = 5;
     public int ActiveStartHour { get; set; } = 0;
@@ -65,8 +67,6 @@ public sealed class AppSettings
         File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
         File.Move(tmp, FilePath, overwrite: true);
     }
-
-    public string EffectiveCheckUrl => string.IsNullOrWhiteSpace(CheckUrl) ? HomeUrl : CheckUrl;
 
     /// <summary>확인 시간대 안인지. 시작==끝 이거나 0~24 이면 항상.</summary>
     public bool InActiveHours(DateTime now)

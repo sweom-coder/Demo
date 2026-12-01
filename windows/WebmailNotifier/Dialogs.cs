@@ -33,7 +33,7 @@ public static class Dialogs
         return f.ShowDialog(owner) == DialogResult.OK ? box.Text : null;
     }
 
-    public static (Candidate candidate, bool useThisUrl)? PickCandidate(IWin32Window owner, List<Candidate> items, string currentUrl)
+    public static Candidate? PickCandidate(IWin32Window owner, List<Candidate> items)
     {
         using var f = new Form
         {
@@ -50,31 +50,25 @@ public static class Dialogs
         {
             AutoSize = true,
             Text = "화면에서 찾은 숫자입니다. '안읽은 메일 수'에 해당하는 항목을 고르세요.\n" +
-                   "(보통 왼쪽 메뉴의 '받은편지함 N' 또는 창 제목의 (N))",
+                   "(보통 메뉴의 '받은편지함 N' 또는 창 제목의 (N))\n" +
+                   "고른 숫자가 들어 있는 프레임만 주기적으로 새로고침합니다. 웹메일 전체 화면은 그대로 둡니다.",
         };
-        var list = new ListBox { Width = 520, Height = 220, IntegralHeight = false };
-        foreach (var c in items) list.Items.Add($"{c.Label}    →  {c.Count}통");
+        var list = new ListBox { Width = 640, Height = 240, IntegralHeight = false, HorizontalScrollbar = true };
+        foreach (var c in items) list.Items.Add($"{c.Count}통  ←  {c.Label}");
         list.SelectedIndex = 0;
-        var useUrl = new CheckBox
-        {
-            Text = "지금 보고 있는 화면 주소를 '확인할 주소'로 사용",
-            Checked = true,
-            AutoSize = true,
-        };
-        var urlLabel = new Label { Text = currentUrl.Length > 90 ? currentUrl[..90] + "…" : currentUrl, AutoSize = true, ForeColor = SystemColors.GrayText };
         var ok = new Button { Text = "이걸로 설정", DialogResult = DialogResult.OK, AutoSize = true };
         var cancel = new Button { Text = "취소", DialogResult = DialogResult.Cancel, AutoSize = true };
         var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill };
         buttons.Controls.Add(cancel);
         buttons.Controls.Add(ok);
         var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Dock = DockStyle.Fill };
-        layout.Controls.AddRange(new Control[] { label, list, useUrl, urlLabel, buttons });
+        layout.Controls.AddRange(new Control[] { label, list, buttons });
         f.Controls.Add(layout);
         f.AcceptButton = ok;
         f.CancelButton = cancel;
         list.DoubleClick += (_, _) => { f.DialogResult = DialogResult.OK; f.Close(); };
 
         if (f.ShowDialog(owner) != DialogResult.OK || list.SelectedIndex < 0) return null;
-        return (items[list.SelectedIndex], useUrl.Checked);
+        return items[list.SelectedIndex];
     }
 }

@@ -6,7 +6,6 @@ public sealed class SettingsForm : Form
 {
     private readonly AppSettings _s;
     private readonly TextBox _home = new() { Width = 420 };
-    private readonly TextBox _check = new() { Width = 420, PlaceholderText = "비우면 웹메일 주소를 그대로 확인" };
     private readonly TextBox _regex = new() { Width = 330 };
     private readonly NumericUpDown _index = Num(0, 50);
     private readonly TextBox _loginKw = new() { Width = 200, PlaceholderText = "예: login (선택)" };
@@ -58,7 +57,6 @@ public sealed class SettingsForm : Form
 
         Full(Section("웹메일"));
         Row("웹메일 주소", _home);
-        Row("확인할 주소", _check);
         Row("안읽은 메일 수 패턴", Inline(_regex, Hint("순번"), _index));
         Row("로그인 화면 주소 키워드", _loginKw);
         Full(Hint("※ 패턴은 받은편지함 화면에서 [알림 기준 찾기]를 누르면 자동으로 채워집니다."));
@@ -72,8 +70,8 @@ public sealed class SettingsForm : Form
 
         Full(Section("보안"));
         Row("최대 로그인 유지", Inline(_maxSession, Hint("시간 후 자동 로그아웃 (0 = 웹메일 정책에 맡김)")));
-        var logout = new Button { Text = "지금 로그아웃 (쿠키 삭제)", AutoSize = true };
-        logout.Click += (_, _) => { onLogout(); MessageBox.Show(this, "로그아웃했습니다.", Text); };
+        var logout = new Button { Text = "지금 로그아웃", AutoSize = true };
+        logout.Click += (_, _) => { onLogout(); DialogResult = DialogResult.Cancel; Close(); };
         Full(logout);
         Full(Hint("이 프로그램은 아이디·비밀번호·OTP를 저장하지 않습니다. 로그인은 항상 직접 합니다."));
 
@@ -87,6 +85,7 @@ public sealed class SettingsForm : Form
             AutoSize = true,
             Text = $"마지막 확인: {(s.LastCheckAt is { } c ? c.ToString("yyyy-MM-dd HH:mm") : "-")}  {s.LastStatus}\n" +
                    $"로그인 확인 시각: {(s.LoginAt is { } l ? l.ToString("yyyy-MM-dd HH:mm") : "-")}\n" +
+                   $"새로고침 프레임: {(s.RefreshFramePath.Length > 0 ? s.RefreshFramePath + " (" + s.RefreshFrameUrl + ")" : "없음")}\n" +
                    $"설정 파일: {AppSettings.Dir}",
         });
 
@@ -117,7 +116,6 @@ public sealed class SettingsForm : Form
     private void LoadValues()
     {
         _home.Text = _s.HomeUrl;
-        _check.Text = _s.CheckUrl;
         _regex.Text = _s.CountRegex;
         _index.Value = Math.Clamp(_s.CountIndex, 0, 50);
         _loginKw.Text = _s.LoginUrlKeyword;
@@ -143,8 +141,11 @@ public sealed class SettingsForm : Form
         if (home.Length == 0) home = AppSettings.DefaultHomeUrl;
         if (!home.Contains("://")) home = "https://" + home;
         _s.HomeUrl = home;
-        _s.CheckUrl = _check.Text.Trim();
-        if (_s.CountRegex != _regex.Text || _s.CountIndex != (int)_index.Value) _s.LastCount = -1;
+        if (_s.CountRegex != _regex.Text || _s.CountIndex != (int)_index.Value)
+        {
+            _s.LastCount = -1;
+            if (_regex.Text != _s.CountRegex) { _s.RefreshFramePath = ""; _s.RefreshFrameUrl = ""; }
+        }
         _s.CountRegex = _regex.Text;
         _s.CountIndex = (int)_index.Value;
         _s.LoginUrlKeyword = _loginKw.Text.Trim();

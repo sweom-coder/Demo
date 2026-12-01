@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -5,12 +6,17 @@ namespace WebmailNotifier;
 
 public enum CheckStatus { Ok, LoginRequired, NotFound, Error, NotConfigured }
 
+/// <summary>Haystack 안에서 한 프레임 텍스트가 차지하는 구간. Path 는 "0", "0.1" 처럼 frames 인덱스 경로.</summary>
+public sealed record FrameRange(string Path, string Url, int Start, int End);
+
 /// <summary>웹메일 화면에서 뽑아낸 내용. PwVisible: 보이는 비밀번호 입력칸, PwAny: 숨은 것 포함.</summary>
-public sealed record PageSnapshot(string Url, string Title, string Text, bool PwVisible, bool PwAny);
+public sealed record PageSnapshot(string Url, string Title, string Text, bool PwVisible, bool PwAny,
+    IReadOnlyList<FrameRange>? Frames = null);
 
 public sealed record CheckResult(CheckStatus Status, int Count, string Message);
 
-public sealed record Candidate(string Label, string Pattern, int Index, int Count);
+/// <summary>FramePath/FrameUrl: 숫자가 들어 있던 프레임(새로고침 대상). 최상위 문서면 빈 값.</summary>
+public sealed record Candidate(string Label, string Pattern, int Index, int Count, string FramePath = "", string FrameUrl = "");
 
 /// <summary>
 /// 화면 내용에서 안읽은 메일 수를 찾는 순수 로직(WebView2 와 무관, 단위 테스트 대상).
@@ -18,28 +24,36 @@ public sealed record Candidate(string Label, string Pattern, int Index, int Coun
 public static class MailAnalyzer
 {
     /// <summary>
-    /// 페이지(같은 출처 프레임 포함)의 제목·본문 텍스트와 비밀번호 입력칸 유무를 객체로 돌려준다.
-    /// ExecuteScriptAsync 결과는 이 객체의 JSON 문자열이다.
+    /// 최상위 문서와 같은 출처 프레임들의 텍스트를 프레임별로, 그리고 비밀번호 입력칸 유무를 돌려준다.
+    /// 화면을 이동시키지 않는다(공단 웹메일은 최상위 페이지를 벗어나면 강제 로그아웃).
     /// </summary>
     public const string ExtractJs = """
         (function(){
-          var t = document.title || '', b = '', pv = false, pa = false;
-          function scan(w, depth){
+          var t = document.title || '', f = [], pv = false, pa = false;
+          function scan(w, path, depth){
+            var d;
+            try { d = w.document; if (!d) return; } catch (x) { f.push({ p: path, u: '(다른 도메인)', x: '' }); return; }
             try {
-              var d = w.document; if (!d) return;
               if (w !== window && d.title) t += ' ' + d.title;
-              if (d.body) b += '\n' + (d.body.innerText || '');
+              f.push({ p: path, u: w.location.pathname, x: d.body ? (d.body.innerText || '') : '' });
               var a = d.querySelectorAll('input[type=password]');
               for (var i = 0; i < a.length; i++) {
                 pa = true;
                 var e = a[i], r = e.getBoundingClientRect(), s = (d.defaultView || w).getComputedStyle(e);
                 if (r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none') pv = true;
               }
-              if (depth < 3) for (var j = 0; j < w.frames.length; j++) scan(w.frames[j], depth + 1);
             } catch (x) { }
+            if (depth < 4) for (var j = 0; j < w.frames.length; j++)
+              scan(w.frames[j], path === '' ? String(j) : path + '.' + j, depth + 1);
           }
-          scan(window, 0);
-          return { u: location.href, t: t, b: b.substring(0, 60000), pv: pv, pa: pa };
+          scan(window, '', 0);
+          var total = 0;
+          for (var k = 0; k < f.length; k++) {
+            var rem = Math.max(0, 80000 - total);
+            if (f[k].x.length > rem) f[k].x = f[k].x.substring(0, rem);
+            total += f[k].x.length;
+          }
+          return { u: location.href, t: t, pv: pv, pa: pa, f: f };
         })()
         """;
 
@@ -56,13 +70,45 @@ public static class MailAnalyzer
           }
           function walk(w, depth){
             try { if (vis(w.document)) return true;
-                  if (depth < 3) for (var j = 0; j < w.frames.length; j++) if (walk(w.frames[j], depth + 1)) return true;
+                  if (depth < 4) for (var j = 0; j < w.frames.length; j++) if (walk(w.frames[j], depth + 1)) return true;
             } catch (x) { }
             return false;
           }
           return walk(window, 0);
         })()
         """;
+
+    /// <summary>
+    /// 웹메일 화면(같은 출처 프레임 포함)의 [로그아웃] 버튼·링크를 찾아 누른다. 눌렀으면 true.
+    /// 최신 Chromium 은 unload 이벤트를 실행하지 않아 forceLogout 에 기댈 수 없으므로 서버 로그아웃을 직접 요청한다.
+    /// </summary>
+    public const string ClickLogoutJs = """
+        (function(){
+          function label(e){ return ((e.innerText || e.value || e.alt || e.title || '') + '').replace(/[\s\[\]]/g, ''); }
+          function find(w, sel, depth){
+            try {
+              var els = w.document.querySelectorAll(sel);
+              for (var i = 0; i < els.length; i++) if (label(els[i]) === '로그아웃') { els[i].click(); return true; }
+              if (depth < 4) for (var j = 0; j < w.frames.length; j++) if (find(w.frames[j], sel, depth + 1)) return true;
+            } catch (x) { }
+            return false;
+          }
+          return find(window, 'a,button,input[type=button],input[type=submit],input[type=image],img', 0)
+              || find(window, 'span,div,li,td', 0);
+        })()
+        """;
+
+    /// <summary>
+    /// 지정한 하위 프레임만 새로고침한다. 최상위 문서는 절대 새로고침하지 않으며(강제 로그아웃 방지),
+    /// 프레임이 그 사이 다른 화면(메일 읽기·쓰기 등)으로 바뀌었으면 건드리지 않는다.
+    /// </summary>
+    public static string BuildReloadFrameJs(string framePath, string expectedPathname) =>
+        "(function(p,u){" +
+        "if(!p)return false;var w=window,parts=p.split('.');" +
+        "for(var i=0;i<parts.length;i++){w=w.frames[+parts[i]];if(!w)return false;}" +
+        "if(w===window)return false;" +
+        "try{if(u&&w.location.pathname!==u)return false;w.location.reload();return true;}catch(e){return false;}" +
+        "})(" + JsonSerializer.Serialize(framePath) + "," + JsonSerializer.Serialize(expectedPathname) + ")";
 
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(2);
 
@@ -72,12 +118,35 @@ public static class MailAnalyzer
             throw new InvalidOperationException("페이지 내용을 읽지 못했습니다.");
         using var doc = JsonDocument.Parse(json);
         var r = doc.RootElement;
-        string S(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        static string Str(JsonElement e, string k) =>
+            e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
         bool B(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
-        return new PageSnapshot(S("u"), S("t"), S("b"), B("pv"), B("pa"));
+
+        var title = Str(r, "t");
+        int baseOffset = title.Length + 1; // Haystack = Title + "\n" + Text
+        var sb = new StringBuilder();
+        var ranges = new List<FrameRange>();
+        if (r.TryGetProperty("f", out var frames) && frames.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var fr in frames.EnumerateArray())
+            {
+                sb.Append('\n');
+                int start = baseOffset + sb.Length;
+                sb.Append(Str(fr, "x"));
+                ranges.Add(new FrameRange(Str(fr, "p"), Str(fr, "u"), start, baseOffset + sb.Length));
+            }
+        }
+        else
+        {
+            sb.Append('\n').Append(Str(r, "b"));
+        }
+        return new PageSnapshot(Str(r, "u"), title, sb.ToString(), B("pv"), B("pa"), ranges);
     }
 
     public static string Haystack(PageSnapshot p) => p.Title + "\n" + p.Text;
+
+    public static FrameRange? FrameAt(PageSnapshot p, int haystackIndex) =>
+        p.Frames?.FirstOrDefault(f => haystackIndex >= f.Start && haystackIndex < Math.Max(f.End, f.Start + 1));
 
     public static bool IsValidPattern(string pattern, out string error)
     {
@@ -141,6 +210,13 @@ public static class MailAnalyzer
         var result = new List<Candidate>();
         var seenPos = new HashSet<int>();
 
+        Candidate Make(string label, string pattern, int index, int count, int pos)
+        {
+            var fr = FrameAt(page, pos);
+            var where = fr is null || fr.Path == "" ? "" : $"   [프레임 {fr.Path}: {fr.Url}]";
+            return new Candidate(label + where, pattern, index, count, fr?.Path ?? "", fr?.Url ?? "");
+        }
+
         // 1) 창 제목의 (숫자) — 예: "받은편지함 (3) - 웹메일"
         const string titlePattern = @"\((\d{1,5})\)";
         var tm = Regex.Match(page.Title, titlePattern, RegexOptions.None, RegexTimeout);
@@ -166,7 +242,7 @@ public static class MailAnalyzer
                 if (seenPos.Add(m.Index))
                 {
                     var label = Regex.Replace(m.Value, @"\s+", " ").Trim();
-                    result.Add(new Candidate(label, pattern, i, int.Parse(m.Groups[1].Value)));
+                    result.Add(Make(label, pattern, i, int.Parse(m.Groups[1].Value), m.Index));
                 }
                 i++;
             }

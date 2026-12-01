@@ -3,6 +3,11 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace WebmailNotifier;
 
+/// <summary>
+/// 공단 웹메일은 최상위 페이지(frameset)를 벗어나거나 새로고침하면 forceLogout 으로 강제 로그아웃된다.
+/// 그래서 이 창은 로그인한 웹메일 화면을 계속 띄워 둔 채(트레이로 숨겨도 유지),
+/// 안읽은 메일 수가 표시되는 '하위 프레임'만 새로고침해서 숫자를 읽는다. 최상위는 절대 이동시키지 않는다.
+/// </summary>
 public sealed class MainForm : Form
 {
     private readonly AppSettings _s = AppSettings.Load();
@@ -13,10 +18,8 @@ public sealed class MainForm : Form
     private readonly bool _startHidden;
 
     private CoreWebView2Environment? _env;
-    private CheckService? _checker;
-    private bool _initStarted, _checking, _exiting, _prevPwVisible, _trayTipShown;
+    private bool _initStarted, _checking, _exiting, _readyToClose, _loggingOut, _prevPwVisible, _trayTipShown;
     private DateTime _lastAttempt = DateTime.MinValue;
-    private string? _resumeUrl;
     private Icon? _trayIcon;
 
     public MainForm(bool startHidden)
@@ -27,11 +30,7 @@ public sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Icon = Icons.Create(size: 32);
 
-        var bar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, ImageScalingSize = new Size(20, 20) };
-        bar.Items.Add(Btn("◀ 뒤로", () => { if (_web.CanGoBack) _web.GoBack(); }));
-        bar.Items.Add(Btn("새로고침", () => _web.Reload()));
-        bar.Items.Add(Btn("처음 화면", GoHome));
-        bar.Items.Add(new ToolStripSeparator());
+        var bar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
         bar.Items.Add(Btn("지금 확인", () => _ = RunCheckAsync(manual: true)));
         bar.Items.Add(Btn("알림 기준 찾기", () => _ = FindCriteriaAsync()));
         bar.Items.Add(Btn("설정", OpenSettings));
@@ -48,9 +47,8 @@ public sealed class MainForm : Form
         menu.Items.Add("지금 확인", null, (_, _) => _ = RunCheckAsync(manual: true));
         menu.Items.Add("설정", null, (_, _) => { ShowMain(); OpenSettings(); });
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("종료", null, (_, _) => ExitApp());
+        menu.Items.Add("종료 (로그아웃)", null, (_, _) => ExitApp());
         _tray.ContextMenuStrip = menu;
-        _tray.Text = "업무메일 알리미";
         _tray.DoubleClick += (_, _) => ShowMain();
         _tray.BalloonTipClicked += (_, _) => ShowMain();
         SetTrayIcon(-1);
@@ -113,31 +111,16 @@ public sealed class MainForm : Form
         core.NavigationCompleted += async (_, _) => await DetectLoginAsync();
         core.NewWindowRequested += OnNewWindowRequested;
         core.DocumentTitleChanged += (_, _) => Text = $"{core.DocumentTitle} - 업무메일 알리미";
-        _checker = new CheckService(this, _env);
 
         if (string.IsNullOrWhiteSpace(_s.HomeUrl))
         {
             _s.HomeUrl = AppSettings.DefaultHomeUrl;
             _s.Save();
         }
-
-        if (!_startHidden) GoHome();
-        else _resumeUrl = null;
+        core.Navigate(_s.HomeUrl);
 
         _timer.Start();
         UpdateStatus();
-    }
-
-    private static string NormalizeUrl(string url)
-    {
-        url = url.Trim();
-        return url.Contains("://") ? url : "https://" + url;
-    }
-
-    private void GoHome()
-    {
-        if (_web.CoreWebView2 is null || string.IsNullOrWhiteSpace(_s.HomeUrl)) return;
-        _web.CoreWebView2.Navigate(_s.HomeUrl);
     }
 
     // ───────────────────────── 탐색 · 팝업 ─────────────────────────
@@ -185,7 +168,7 @@ public sealed class MainForm : Form
     /// <summary>비밀번호 칸이 보이던 화면에서 사라지면 '직접 로그인 완료'로 본다.</summary>
     private async Task DetectLoginAsync()
     {
-        if (_web.CoreWebView2 is null) return;
+        if (_web.CoreWebView2 is null || _loggingOut) return;
         try
         {
             await Task.Delay(800);
@@ -199,6 +182,7 @@ public sealed class MainForm : Form
                 _s.Save();
                 SetTrayIcon(_s.LastCount);
                 UpdateStatus();
+                // 로그인 직후 20초 뒤 첫 확인
                 _lastAttempt = DateTime.Now - TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)) + TimeSpan.FromSeconds(20);
             }
             _prevPwVisible = pwVisible;
@@ -213,30 +197,29 @@ public sealed class MainForm : Form
 
     private void OnTimer()
     {
-        if (_checking) return;
+        if (_checking || _loggingOut) return;
         var now = DateTime.Now;
         if (_s.SessionExpired(now))
         {
-            ExpireSession();
+            _ = ExpireSessionAsync();
             return;
         }
         if (now - _lastAttempt >= TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)))
             _ = RunCheckAsync(manual: false);
     }
 
+    /// <summary>창을 사용자가 보고 있지 않은지(트레이·최소화·다른 창 사용 중).</summary>
+    private bool NotInActiveUse => !Visible || WindowState == FormWindowState.Minimized || ActiveForm is null;
+
     private async Task RunCheckAsync(bool manual)
     {
-        if (_checking || _checker is null) return;
+        var core = _web.CoreWebView2;
+        if (_checking || _loggingOut || core is null) return;
         var now = DateTime.Now;
         if (!manual && (!_s.Enabled || !_s.InActiveHours(now))) return;
-        if (string.IsNullOrWhiteSpace(_s.EffectiveCheckUrl))
-        {
-            if (manual) MessageBox.Show(this, "웹메일 주소가 설정되지 않았습니다. [설정]에서 입력하세요.", Text);
-            return;
-        }
         if (_s.SessionExpired(now))
         {
-            ExpireSession();
+            await ExpireSessionAsync();
             return;
         }
 
@@ -246,16 +229,21 @@ public sealed class MainForm : Form
         CheckResult r;
         try
         {
-            var page = await _checker.FetchAsync(_s.EffectiveCheckUrl, _s.RenderWaitSec);
+            // 목록 프레임만 새로고침 — 최상위는 건드리지 않음.
+            // 창을 쓰는 중에는 (메일 작성 중일 수 있으므로) 수동 확인일 때만 새로고침.
+            if ((manual || NotInActiveUse) && !string.IsNullOrEmpty(_s.RefreshFramePath))
+            {
+                var reloaded = await core.ExecuteScriptAsync(
+                    MailAnalyzer.BuildReloadFrameJs(_s.RefreshFramePath, _s.RefreshFrameUrl));
+                if (reloaded == "true")
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(_s.RenderWaitSec, 1, 30)));
+            }
+            var page = MailAnalyzer.ParseScriptResult(await core.ExecuteScriptAsync(MailAnalyzer.ExtractJs));
             r = MailAnalyzer.Analyze(page, _s);
         }
         catch (Exception ex)
         {
             r = new CheckResult(CheckStatus.Error, -1, "확인 실패: " + ex.Message);
-        }
-        finally
-        {
-            _checker.Reset();
         }
 
         _s.LastCheckAt = DateTime.Now;
@@ -288,12 +276,73 @@ public sealed class MainForm : Form
                 r.Status == CheckStatus.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
 
-    /// <summary>최대 로그인 유지시간이 지나면 쿠키를 지워 재로그인(재인증)을 강제한다.</summary>
-    private void ExpireSession()
+    // ───────────────────────── 로그아웃 ─────────────────────────
+
+    /// <summary>
+    /// 웹메일을 정상 로그아웃한다. ① 웹메일의 [로그아웃] 버튼을 눌러 서버 세션을 끊고
+    /// ② 최상위 페이지를 비운 뒤(forceLogout 이 동작하는 환경이면 그것도 실행됨) ③ 쿠키를 지운다.
+    /// 그 사이 뜨는 '로그아웃 하시겠습니까?'·'페이지를 나가시겠습니까?' 확인창은 자동 수락한다.
+    /// </summary>
+    private async Task LogoutAsync(bool goHome)
     {
-        _web.CoreWebView2?.CookieManager.DeleteAllCookies();
-        _s.LoginAt = null;
+        var core = _web.CoreWebView2;
+        if (core is null || _loggingOut) return;
+        _loggingOut = true;
+
+        static void OnDialog(object? s, CoreWebView2ScriptDialogOpeningEventArgs e) => e.Accept();
+
+        // start 가 true 를 돌려주면(이동이 일어날 동작을 했으면) 최상위 이동 완료를 최대 timeoutMs 기다린다
+        async Task RunAndWaitNavigationAsync(Func<Task<bool>> start, int timeoutMs)
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnNav(object? s, CoreWebView2NavigationCompletedEventArgs e) => tcs.TrySetResult();
+            core.NavigationCompleted += OnNav;
+            try
+            {
+                if (await start()) await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
+            }
+            finally
+            {
+                core.NavigationCompleted -= OnNav;
+            }
+        }
+
+        core.Settings.AreDefaultScriptDialogsEnabled = false;
+        core.ScriptDialogOpening += OnDialog;
+        try
+        {
+            if (!core.Source.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
+            {
+                await RunAndWaitNavigationAsync(async () =>
+                    await core.ExecuteScriptAsync(MailAnalyzer.ClickLogoutJs) == "true", 5000);
+                await Task.Delay(1500); // 로그아웃 요청 처리 시간
+            }
+            await RunAndWaitNavigationAsync(() =>
+            {
+                core.Navigate("about:blank");
+                return Task.FromResult(true);
+            }, 5000);
+            await Task.Delay(500);
+        }
+        finally
+        {
+            core.ScriptDialogOpening -= OnDialog;
+            core.Settings.AreDefaultScriptDialogsEnabled = true;
+        }
+
+        core.CookieManager.DeleteAllCookies();
         _prevPwVisible = false;
+        _s.LoginAt = null;
+        _s.Save();
+        _loggingOut = false;
+        if (goHome) core.Navigate(_s.HomeUrl);
+    }
+
+    /// <summary>최대 로그인 유지시간이 지나면 로그아웃시켜 재로그인(재인증)을 강제한다.</summary>
+    private async Task ExpireSessionAsync()
+    {
+        if (_loggingOut) return;
+        await LogoutAsync(goHome: true);
         if (!_s.SessionNotified)
         {
             Notify("다시 로그인해 주세요",
@@ -304,20 +353,17 @@ public sealed class MainForm : Form
         _s.Save();
         SetTrayIcon(-1, warn: true);
         UpdateStatus();
-        if (Visible) GoHome();
     }
 
-    private void Logout()
+    private async Task ManualLogoutAsync()
     {
-        _web.CoreWebView2?.CookieManager.DeleteAllCookies();
-        _s.LoginAt = null;
+        await LogoutAsync(goHome: true);
         _s.LastCount = -1;
         _s.SessionNotified = false;
         _s.LastStatus = "로그아웃함";
         _s.Save();
         SetTrayIcon(-1);
         UpdateStatus();
-        GoHome();
     }
 
     // ───────────────────────── 알림 기준 찾기 ─────────────────────────
@@ -341,18 +387,19 @@ public sealed class MainForm : Form
         {
             MessageBox.Show(this,
                 "이 화면에서 안읽은 메일 수로 보이는 숫자를 찾지 못했습니다.\n\n" +
-                "받은편지함 화면(왼쪽 메뉴에 '받은편지함 3'처럼 숫자가 보이는 화면)에서 다시 실행하거나,\n" +
+                "받은편지함 화면(메뉴에 '받은편지함 3'처럼 숫자가 보이는 화면)에서 다시 실행하거나,\n" +
                 "[설정]에서 패턴을 직접 입력하세요.",
                 "알림 기준 찾기", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
-        var pick = Dialogs.PickCandidate(this, candidates, page.Url);
+        var pick = Dialogs.PickCandidate(this, candidates);
         if (pick is null) return;
-        _s.CountRegex = pick.Value.candidate.Pattern;
-        _s.CountIndex = pick.Value.candidate.Index;
-        if (pick.Value.useThisUrl) _s.CheckUrl = page.Url;
-        _s.LastCount = pick.Value.candidate.Count;
+        _s.CountRegex = pick.Pattern;
+        _s.CountIndex = pick.Index;
+        _s.RefreshFramePath = pick.FramePath;
+        _s.RefreshFrameUrl = pick.FrameUrl;
+        _s.LastCount = pick.Count;
         _s.Save();
         SetTrayIcon(_s.LastCount);
         await RunCheckAsync(manual: true);
@@ -362,7 +409,7 @@ public sealed class MainForm : Form
 
     private void OpenSettings()
     {
-        using var f = new SettingsForm(_s, Logout);
+        using var f = new SettingsForm(_s, () => _ = ManualLogoutAsync());
         if (f.ShowDialog(this) == DialogResult.OK)
         {
             _s.Save();
@@ -380,45 +427,43 @@ public sealed class MainForm : Form
             HideToTray(silent: false);
             return;
         }
+
+        // 종료할 때는 웹메일을 정상 로그아웃시키고 닫는다 (윈도우 종료 중이면 생략)
+        if (!_readyToClose && _web.CoreWebView2 is not null && e.CloseReason != CloseReason.WindowsShutDown)
+        {
+            e.Cancel = true;
+            _ = CloseAfterLogoutAsync();
+            return;
+        }
+
         _timer.Stop();
-        _checker?.Dispose();
         _tray.Visible = false;
         _tray.Dispose();
     }
 
-    /// <summary>
-    /// 트레이로 숨길 때 메인 화면을 비운다. 숨은 창에서 웹메일 스크립트가 계속 돌며
-    /// 세션을 붙잡아 두지 않게 하기 위함(새 메일 확인은 주기적으로만 접속).
-    /// </summary>
+    private async Task CloseAfterLogoutAsync()
+    {
+        Hide();
+        try { await LogoutAsync(goHome: false); } catch { /* 무시 */ }
+        _readyToClose = true;
+        Close();
+    }
+
+    /// <summary>트레이로 숨긴다. 웹메일 화면(로그인 상태)은 그대로 유지된다.</summary>
     private void HideToTray(bool silent)
     {
-        if (_web.CoreWebView2 is { } core && core.Source != "about:blank")
-        {
-            _resumeUrl = core.Source;
-            core.Navigate("about:blank");
-        }
         Hide();
         if (!silent && !_trayTipShown)
         {
             _trayTipShown = true;
-            Notify("업무메일 알리미", "창을 닫아도 트레이에서 새 메일을 계속 확인합니다. 종료는 트레이 아이콘 우클릭 → 종료.",
+            Notify("업무메일 알리미", "창을 닫아도 트레이에서 새 메일을 계속 확인합니다. 끝내려면 트레이 아이콘 우클릭 → 종료.",
                 ToolTipIcon.None);
         }
     }
 
     public void ShowMain()
     {
-        if (!Visible)
-        {
-            Show();
-            if (_web.CoreWebView2 is not null)
-            {
-                if (!string.IsNullOrEmpty(_resumeUrl) && !WebViewSetup.IsExternal(_resumeUrl, _s.HomeUrl))
-                    _web.CoreWebView2.Navigate(_resumeUrl);
-                else GoHome();
-                _resumeUrl = null;
-            }
-        }
+        if (!Visible) Show();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
         BringToFront();
