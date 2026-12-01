@@ -10,7 +10,9 @@ namespace WebmailNotifier;
 public sealed class AppSettings
 {
     // ── 사용자 설정 ──
-    public string HomeUrl { get; set; } = "";
+    public const string DefaultHomeUrl = "https://webmail.kotsa.or.kr/";
+
+    public string HomeUrl { get; set; } = DefaultHomeUrl;
     public string CheckUrl { get; set; } = "";
     public string CountRegex { get; set; } = "";
     public int CountIndex { get; set; }

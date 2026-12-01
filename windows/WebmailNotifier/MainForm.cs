@@ -117,14 +117,8 @@ public sealed class MainForm : Form
 
         if (string.IsNullOrWhiteSpace(_s.HomeUrl))
         {
-            if (_startHidden) ShowMain();
-            var url = Dialogs.Prompt(this, "처음 설정",
-                "웹메일 주소를 입력하세요. (휴대폰·PC 브라우저에서 접속하는 그 주소)\n예: https://mail.example.or.kr", "https://");
-            if (!string.IsNullOrWhiteSpace(url) && url != "https://")
-            {
-                _s.HomeUrl = NormalizeUrl(url);
-                _s.Save();
-            }
+            _s.HomeUrl = AppSettings.DefaultHomeUrl;
+            _s.Save();
         }
 
         if (!_startHidden) GoHome();

@@ -140,7 +140,8 @@ public sealed class SettingsForm : Form
             return;
         }
         var home = _home.Text.Trim();
-        if (home.Length > 0 && !home.Contains("://")) home = "https://" + home;
+        if (home.Length == 0) home = AppSettings.DefaultHomeUrl;
+        if (!home.Contains("://")) home = "https://" + home;
         _s.HomeUrl = home;
         _s.CheckUrl = _check.Text.Trim();
         if (_s.CountRegex != _regex.Text || _s.CountIndex != (int)_index.Value) _s.LastCount = -1;
