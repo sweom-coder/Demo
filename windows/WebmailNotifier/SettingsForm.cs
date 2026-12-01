@@ -1,0 +1,175 @@
+using Microsoft.Win32;
+
+namespace WebmailNotifier;
+
+public sealed class SettingsForm : Form
+{
+    private readonly AppSettings _s;
+    private readonly TextBox _home = new() { Width = 420 };
+    private readonly TextBox _check = new() { Width = 420, PlaceholderText = "비우면 웹메일 주소를 그대로 확인" };
+    private readonly TextBox _regex = new() { Width = 330 };
+    private readonly NumericUpDown _index = Num(0, 50);
+    private readonly TextBox _loginKw = new() { Width = 200, PlaceholderText = "예: login (선택)" };
+    private readonly NumericUpDown _interval = Num(2, 120);
+    private readonly NumericUpDown _start = Num(0, 24);
+    private readonly NumericUpDown _end = Num(0, 24);
+    private readonly NumericUpDown _maxSession = Num(0, 24);
+    private readonly NumericUpDown _wait = Num(1, 30);
+    private readonly CheckBox _missingZero = new() { Text = "화면에 숫자가 없으면 안읽은 메일 0통으로 봄", AutoSize = true };
+    private readonly CheckBox _enabled = new() { Text = "새 메일 자동 확인 사용", AutoSize = true };
+    private readonly CheckBox _closeToTray = new() { Text = "창을 닫으면 트레이에서 계속 실행", AutoSize = true };
+    private readonly CheckBox _autoStart = new() { Text = "윈도우 시작 시 자동 실행 (트레이로)", AutoSize = true };
+
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunName = "WebmailNotifier";
+
+    public SettingsForm(AppSettings s, Action onLogout)
+    {
+        _s = s;
+        Text = "설정 - 업무메일 알리미";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Padding = new Padding(12);
+
+        var t = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        void Row(string label, Control c)
+        {
+            t.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Padding = new Padding(0, 6, 8, 0) });
+            t.Controls.Add(c);
+        }
+        void Full(Control c)
+        {
+            t.Controls.Add(c);
+            t.SetColumnSpan(c, 2);
+        }
+        Control Inline(params Control[] cs)
+        {
+            var p = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+            foreach (var c in cs) p.Controls.Add(c);
+            return p;
+        }
+        Label Hint(string text) => new() { Text = text, AutoSize = true, ForeColor = SystemColors.GrayText, Padding = new Padding(0, 6, 0, 0) };
+
+        Full(Section("웹메일"));
+        Row("웹메일 주소", _home);
+        Row("확인할 주소", _check);
+        Row("안읽은 메일 수 패턴", Inline(_regex, Hint("순번"), _index));
+        Row("로그인 화면 주소 키워드", _loginKw);
+        Full(Hint("※ 패턴은 받은편지함 화면에서 [알림 기준 찾기]를 누르면 자동으로 채워집니다."));
+
+        Full(Section("확인 주기"));
+        Row("확인 간격", Inline(_interval, Hint("분")));
+        Row("확인 시간대", Inline(_start, Hint("시 ~"), _end, Hint("시  (0~24 = 항상)")));
+        Row("화면 로딩 대기", Inline(_wait, Hint("초 (숫자가 늦게 뜨면 늘리세요)")));
+        Full(_missingZero);
+        Full(_enabled);
+
+        Full(Section("보안"));
+        Row("최대 로그인 유지", Inline(_maxSession, Hint("시간 후 자동 로그아웃 (0 = 웹메일 정책에 맡김)")));
+        var logout = new Button { Text = "지금 로그아웃 (쿠키 삭제)", AutoSize = true };
+        logout.Click += (_, _) => { onLogout(); MessageBox.Show(this, "로그아웃했습니다.", Text); };
+        Full(logout);
+        Full(Hint("이 프로그램은 아이디·비밀번호·OTP를 저장하지 않습니다. 로그인은 항상 직접 합니다."));
+
+        Full(Section("실행"));
+        Full(_closeToTray);
+        Full(_autoStart);
+
+        Full(Section("상태"));
+        Full(new Label
+        {
+            AutoSize = true,
+            Text = $"마지막 확인: {(s.LastCheckAt is { } c ? c.ToString("yyyy-MM-dd HH:mm") : "-")}  {s.LastStatus}\n" +
+                   $"로그인 확인 시각: {(s.LoginAt is { } l ? l.ToString("yyyy-MM-dd HH:mm") : "-")}\n" +
+                   $"설정 파일: {AppSettings.Dir}",
+        });
+
+        var ok = new Button { Text = "저장", DialogResult = DialogResult.None, AutoSize = true };
+        var cancel = new Button { Text = "취소", DialogResult = DialogResult.Cancel, AutoSize = true };
+        ok.Click += (_, _) => SaveAndClose();
+        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill };
+        buttons.Controls.Add(cancel);
+        buttons.Controls.Add(ok);
+        Full(buttons);
+
+        Controls.Add(t);
+        AcceptButton = ok;
+        CancelButton = cancel;
+        LoadValues();
+    }
+
+    private static NumericUpDown Num(int min, int max) => new() { Minimum = min, Maximum = max, Width = 60 };
+
+    private static Label Section(string text) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        Font = new Font(SystemFonts.MessageBoxFont ?? DefaultFont, FontStyle.Bold),
+        Padding = new Padding(0, 10, 0, 2),
+    };
+
+    private void LoadValues()
+    {
+        _home.Text = _s.HomeUrl;
+        _check.Text = _s.CheckUrl;
+        _regex.Text = _s.CountRegex;
+        _index.Value = Math.Clamp(_s.CountIndex, 0, 50);
+        _loginKw.Text = _s.LoginUrlKeyword;
+        _interval.Value = Math.Clamp(_s.IntervalMin, 2, 120);
+        _start.Value = Math.Clamp(_s.ActiveStartHour, 0, 24);
+        _end.Value = Math.Clamp(_s.ActiveEndHour, 0, 24);
+        _maxSession.Value = Math.Clamp(_s.MaxSessionHours, 0, 24);
+        _wait.Value = Math.Clamp(_s.RenderWaitSec, 1, 30);
+        _missingZero.Checked = _s.MissingAsZero;
+        _enabled.Checked = _s.Enabled;
+        _closeToTray.Checked = _s.CloseToTray;
+        _autoStart.Checked = IsAutoStart();
+    }
+
+    private void SaveAndClose()
+    {
+        if (!MailAnalyzer.IsValidPattern(_regex.Text, out var err))
+        {
+            MessageBox.Show(this, "패턴(정규식)이 올바르지 않습니다.\n" + err, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var home = _home.Text.Trim();
+        if (home.Length > 0 && !home.Contains("://")) home = "https://" + home;
+        _s.HomeUrl = home;
+        _s.CheckUrl = _check.Text.Trim();
+        if (_s.CountRegex != _regex.Text || _s.CountIndex != (int)_index.Value) _s.LastCount = -1;
+        _s.CountRegex = _regex.Text;
+        _s.CountIndex = (int)_index.Value;
+        _s.LoginUrlKeyword = _loginKw.Text.Trim();
+        _s.IntervalMin = (int)_interval.Value;
+        _s.ActiveStartHour = (int)_start.Value;
+        _s.ActiveEndHour = (int)_end.Value;
+        _s.MaxSessionHours = (int)_maxSession.Value;
+        _s.RenderWaitSec = (int)_wait.Value;
+        _s.MissingAsZero = _missingZero.Checked;
+        _s.Enabled = _enabled.Checked;
+        _s.CloseToTray = _closeToTray.Checked;
+        SetAutoStart(_autoStart.Checked);
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    private static bool IsAutoStart()
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(RunKey);
+        return k?.GetValue(RunName) is string;
+    }
+
+    private static void SetAutoStart(bool on)
+    {
+        using var k = Registry.CurrentUser.CreateSubKey(RunKey);
+        if (on) k.SetValue(RunName, $"\"{Environment.ProcessPath}\" --tray");
+        else if (k.GetValue(RunName) is not null) k.DeleteValue(RunName);
+    }
+}

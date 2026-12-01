@@ -1,0 +1,10 @@
+# Windows (.NET)
+windows/**/bin/
+windows/**/obj/
+windows/**/out/
+# Android
+android/.gradle/
+android/**/build/
+android/local.properties
+*.jks
+*.keystore

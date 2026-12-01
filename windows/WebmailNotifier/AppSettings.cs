@@ -1,0 +1,80 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+
+namespace WebmailNotifier;
+
+/// <summary>
+/// 사용자 설정과 확인 상태. %LOCALAPPDATA%\WebmailNotifier\settings.json 에 저장한다.
+/// 비밀번호·OTP 등 인증정보는 어떤 형태로도 저장하지 않는다.
+/// </summary>
+public sealed class AppSettings
+{
+    // ── 사용자 설정 ──
+    public string HomeUrl { get; set; } = "";
+    public string CheckUrl { get; set; } = "";
+    public string CountRegex { get; set; } = "";
+    public int CountIndex { get; set; }
+    public string LoginUrlKeyword { get; set; } = "";
+    public int IntervalMin { get; set; } = 5;
+    public int ActiveStartHour { get; set; } = 0;
+    public int ActiveEndHour { get; set; } = 24;
+    public int MaxSessionHours { get; set; } = 10;
+    public int RenderWaitSec { get; set; } = 5;
+    public bool MissingAsZero { get; set; } = true;
+    public bool Enabled { get; set; } = true;
+    public bool CloseToTray { get; set; } = true;
+
+    // ── 상태 ──
+    public DateTime? LoginAt { get; set; }
+    public int LastCount { get; set; } = -1;
+    public DateTime? LastCheckAt { get; set; }
+    public string LastStatus { get; set; } = "";
+    public bool SessionNotified { get; set; }
+
+    public static string Dir =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WebmailNotifier");
+
+    private static string FilePath => Path.Combine(Dir, "settings.json");
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    public static AppSettings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOpts) ?? new AppSettings();
+        }
+        catch
+        {
+            // 손상된 설정은 무시하고 기본값으로 시작
+        }
+        return new AppSettings();
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(Dir);
+        var tmp = FilePath + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
+        File.Move(tmp, FilePath, overwrite: true);
+    }
+
+    public string EffectiveCheckUrl => string.IsNullOrWhiteSpace(CheckUrl) ? HomeUrl : CheckUrl;
+
+    /// <summary>확인 시간대 안인지. 시작==끝 이거나 0~24 이면 항상.</summary>
+    public bool InActiveHours(DateTime now)
+    {
+        int s = Math.Clamp(ActiveStartHour, 0, 24), e = Math.Clamp(ActiveEndHour, 0, 24);
+        if (s == e || (s == 0 && e == 24)) return true;
+        int h = now.Hour;
+        return s < e ? (h >= s && h < e) : (h >= s || h < e);
+    }
+
+    public bool SessionExpired(DateTime now) =>
+        MaxSessionHours > 0 && LoginAt is { } t && now - t > TimeSpan.FromHours(MaxSessionHours);
+}
