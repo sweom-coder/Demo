@@ -47,6 +47,12 @@ public sealed class AppSettings
     public string TelegramTokenProtected { get; set; } = "";
     public string TelegramChatId { get; set; } = "";
     public bool TelegramStatusAlerts { get; set; } = true;
+    /// <summary>휴대폰(텔레그램) 알림 내용: 0 = 메일 수만, 1 = 보낸 사람까지, 2 = 보낸 사람 + 제목.</summary>
+    public int PhoneDetail { get; set; }
+    /// <summary>PC 윈도우 알림에 보낸 사람·제목 표시(내용이 PC 밖으로 나가지 않음).</summary>
+    public bool PcDetail { get; set; } = true;
+    /// <summary>이미 본 메일 줄(날짜|보낸 사람|제목) — 새로 온 메일 판별용, 최근 300개.</summary>
+    public List<string> SeenMailKeys { get; set; } = new();
     public string LastPhoneError { get; set; } = "";
     /// <summary>연결 끊김 알림을 이미 보냈는지(다시 연결되면 해제).</summary>
     public bool DisconnectNotified { get; set; }

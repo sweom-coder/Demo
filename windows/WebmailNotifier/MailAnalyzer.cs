@@ -175,6 +175,13 @@ public static class MailAnalyzer
         "사용자 검색", "환경설정", "도움말", "FAQ", "웹메일", "주소록", "웹폴더", "로그아웃",
     };
 
+    /// <summary>
+    /// 지금 화면의 메일 목록이 받은메일함인지(목록 머리글 "받은메일함 33/1077통" 꼴).
+    /// 다른 메일함을 보고 있을 때 그 목록을 새 메일로 오인하지 않기 위함.
+    /// </summary>
+    public static bool InboxListShown(PageSnapshot page) =>
+        Regex.IsMatch(Haystack(page), @"받은\s*(메일|편지)함\s*\d*\s*/\s*[\d,]+\s*통", RegexOptions.None, RegexTimeout);
+
     /// <summary>웹메일의 메일함 화면인지(메일함 영역이 보이거나 받은/보낸 메일함 글자가 있음).</summary>
     public static bool LooksLikeWebmail(PageSnapshot page) =>
         !string.IsNullOrWhiteSpace(page.FolderTree) ||

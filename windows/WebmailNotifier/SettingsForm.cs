@@ -27,6 +27,8 @@ public sealed class SettingsForm : Form
     private readonly TextBox _tgToken = new() { Width = 330, UseSystemPasswordChar = true, PlaceholderText = "BotFather가 알려준 봇 토큰" };
     private readonly TextBox _tgChat = new() { Width = 160, PlaceholderText = "[찾기]로 자동 입력" };
     private readonly CheckBox _tgStatus = new() { Text = "로그인 필요·자동 로그아웃도 휴대폰으로 알림", AutoSize = true };
+    private readonly ComboBox _tgDetail = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
+    private readonly CheckBox _pcDetail = new() { Text = "PC 알림에 보낸 사람·제목 표시 (PC 밖으로 나가지 않음)", AutoSize = true };
 
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "WebmailNotifier";
@@ -127,6 +129,11 @@ public sealed class SettingsForm : Form
         Row("봇 토큰", Inline(_tgToken, showToken));
         Row("Chat ID", Inline(_tgChat, findChat, testSend, diag));
         Full(_tgStatus);
+        _tgDetail.Items.AddRange(new object[] { "메일 수만 (기본)", "보낸 사람까지", "보낸 사람 + 제목" });
+        Row("휴대폰 알림 내용", _tgDetail);
+        Full(Hint("※ '보낸 사람 + 제목'은 메일 제목이 텔레그램(해외 메신저) 서버를 거칩니다.\n" +
+                  "   제목에 업무 내용이 드러날 수 있으니 기관 보안지침을 확인한 뒤 선택하세요."));
+        Full(_pcDetail);
         Full(Hint("① 텔레그램에서 @BotFather → /newbot 으로 봇을 만들고 토큰을 붙여넣기\n" +
                   "② 휴대폰에서 만든 봇을 찾아 [시작] → ③ [찾기] → ④ [테스트 메시지 보내기]\n" +
                   "※ 보내는 내용은 메일함 이름과 메일 수뿐입니다(보낸 사람·제목·본문 제외)."));
@@ -194,6 +201,8 @@ public sealed class SettingsForm : Form
         _tgToken.Text = SecretStore.Unprotect(_s.TelegramTokenProtected);
         _tgChat.Text = _s.TelegramChatId;
         _tgStatus.Checked = _s.TelegramStatusAlerts;
+        _tgDetail.SelectedIndex = Math.Clamp(_s.PhoneDetail, 0, 2);
+        _pcDetail.Checked = _s.PcDetail;
     }
 
     private void SaveAndClose()
@@ -240,6 +249,8 @@ public sealed class SettingsForm : Form
         _s.TelegramTokenProtected = SecretStore.Protect(_tgToken.Text.Trim());
         _s.TelegramChatId = _tgChat.Text.Trim();
         _s.TelegramStatusAlerts = _tgStatus.Checked;
+        _s.PhoneDetail = Math.Max(0, _tgDetail.SelectedIndex);
+        _s.PcDetail = _pcDetail.Checked;
         DialogResult = DialogResult.OK;
         Close();
     }

@@ -294,6 +294,7 @@ public sealed class MainForm : Form
         _status.Text = "새 메일 확인 중…";
         CheckResult r;
         PageSnapshot? page = null;
+        List<MailRow> rows = new();
         try
         {
             // 목록 프레임만 새로고침 — 최상위는 건드리지 않음.
@@ -310,6 +311,12 @@ public sealed class MainForm : Form
             page = MailAnalyzer.ParseScriptResult(await core.ExecuteScriptAsync(MailAnalyzer.ExtractJs));
             TryAutoSetup(page);
             r = MailAnalyzer.Analyze(page, _s);
+            // 받은메일함 목록이 화면에 떠 있을 때만 메일 줄(보낸 사람·제목)을 읽는다
+            if (r.Status == CheckStatus.Ok && MailAnalyzer.InboxListShown(page))
+            {
+                try { rows = MailList.Parse(await core.ExecuteScriptAsync(MailList.ReadRowsJs)); }
+                catch { rows = new(); }
+            }
         }
         catch (Exception ex)
         {
@@ -345,7 +352,7 @@ public sealed class MainForm : Form
             case CheckStatus.Ok:
                 _s.SessionNotified = false;
                 _s.LoginAt ??= DateTime.Now;
-                NotifyNewMail(r, page!);
+                NotifyNewMail(r, page!, rows);
                 SetTrayIcon(r.Count);
                 break;
             case CheckStatus.LoginRequired:
@@ -386,17 +393,22 @@ public sealed class MainForm : Form
     }
 
     /// <summary>받은메일함·감시 메일함의 안읽은 수가 늘었으면 한 번에 알린다.</summary>
-    private void NotifyNewMail(CheckResult r, PageSnapshot page)
+    private void NotifyNewMail(CheckResult r, PageSnapshot page, List<MailRow> rows)
     {
         var parts = new List<string>();
         var folderHits = new List<string>();
-        int total = 0;
+        int total = 0, inboxIncrease = 0;
         if (_s.InboxAlerts && _s.LastCount >= 0 && r.Count > _s.LastCount)
         {
-            parts.Add($"받은메일함 +{r.Count - _s.LastCount}");
-            total += r.Count - _s.LastCount;
+            inboxIncrease = r.Count - _s.LastCount;
+            parts.Add($"받은메일함 +{inboxIncrease}");
+            total += inboxIncrease;
         }
         _s.LastCount = r.Count;
+
+        // 새로 들어온 메일 줄(처음 보는 줄)을 찾고, 본 목록을 갱신
+        var newMails = MailList.FindNew(rows, new HashSet<string>(_s.SeenMailKeys), inboxIncrease);
+        if (rows.Count > 0) _s.SeenMailKeys = MailList.Remember(_s.SeenMailKeys, rows);
 
         foreach (var f in _s.Folders)
         {
@@ -415,8 +427,12 @@ public sealed class MainForm : Form
         var title = folderHits.Count > 0
             ? $"[{string.Join(", ", folderHits)}] 새 메일"
             : $"새 메일 {total}통";
-        Notify(title, string.Join(", ", parts) + $"  (받은메일함 안읽음 {r.Count}통)", ToolTipIcon.Info);
-        SendPhone(Telegram.NewMailMessage(folderHits, parts, r.Count), isStatus: false);
+        var pcText = _s.PcDetail && newMails.Count > 0
+            ? string.Join("\n", newMails.Select(m => $"{MailList.NameOnly(m.Sender)}: {MailList.Short(m.Subject, 70)}")) +
+              (folderHits.Count > 0 ? "\n" + string.Join(", ", parts) : "") + $"\n(받은메일함 안읽음 {r.Count}통)"
+            : string.Join(", ", parts) + $"  (받은메일함 안읽음 {r.Count}통)";
+        Notify(title, pcText.Length > 250 ? pcText[..250] + "…" : pcText, ToolTipIcon.Info);
+        SendPhone(Telegram.NewMailMessage(folderHits, parts, r.Count, newMails, _s.PhoneDetail), isStatus: false);
     }
 
     private string FolderSummary() =>

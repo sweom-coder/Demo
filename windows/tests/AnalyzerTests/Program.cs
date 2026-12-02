@@ -3,6 +3,12 @@ using System.Security.Cryptography.X509Certificates;
 using WebmailNotifier;
 
 // 도구 모드: 브라우저 시험용으로 새로고침 스크립트 출력
+if (args.Length == 1 && args[0] == "--rows-js") { Console.Write(MailList.ReadRowsJs); return 0; }
+if (args.Length == 2 && args[0] == "--parse-rows")
+{
+    foreach (var m in MailList.Parse(File.ReadAllText(args[1]))) Console.WriteLine($"{(m.Unread ? "[안읽음]" : "[읽음]  ")} {m.Date} | {m.Sender} | {m.Subject}");
+    return 0;
+}
 if (args.Length == 1 && args[0] == "--extract-js") { Console.Write(MailAnalyzer.ExtractJs); return 0; }
 if (args.Length == 2 && args[0] == "--list-folders")
 {
@@ -155,6 +161,32 @@ var errPage = new PageSnapshot("chrome-error://chromewebdata/", "webmail.kotsa.o
 var er = MailAnalyzer.Analyze(errPage, new AppSettings { CountRegex = kInbox.Pattern, CountIndex = kInbox.Index, MissingAsZero = true });
 Check("연결 오류 화면 → 확인 실패(0통 아님)", er.Status == CheckStatus.Error && er.Count == -1, er.ToString());
 Check("정상 화면 숫자 없음 → 0통 유지", MailAnalyzer.Analyze(k2, new AppSettings { CountRegex = kInbox.Pattern, CountIndex = kInbox.Index, MissingAsZero = true }).Count == 0);
+
+// 8-2e. 메일 줄(보낸 사람·제목) 읽기와 새 메일 판별
+var r1 = MailList.ParseRow("", new List<string> { "김정기<jkkim@kotsa.or.kr>", "[첨부][자율주행차 포럼-SC 32] 4차 정기회의 안내 삭제", "2026/12/01 15:07", "328.75KB" }, true)!;
+Check("메일 줄: 보낸 사람·제목·날짜", r1.Sender == "김정기<jkkim@kotsa.or.kr>" && r1.Subject == "[첨부][자율주행차 포럼-SC 32] 4차 정기회의 안내" && r1.Date == "2026/12/01 15:07", r1.ToString());
+Check("메일 줄: 이름만 표시", MailList.NameOnly(r1.Sender) == "김정기" && MailList.NameOnly("s5109pjh@hyundai.com") == "s5109pjh" && MailList.NameOnly("교보문고<noreply@k…") == "교보문고");
+var r2 = MailList.ParseRow("chang.jaesung@byd.com\tRE: BYD 코리아 변경신고 관련 정보\t2026/12/01 14:25\t1.12MB", new List<string>(), false)!;
+var r3 = MailList.ParseRow("", new List<string> { "☆", "국토교통부 자동차정책과<a@molit.go.kr>", "자동차관리법 시행규칙 개정 의견조회", "2026/12/02 17:46", "45.1KB" }, true)!;
+Check("메일 줄: 보낸 사람이 제목보다 길어도 정확히", r3.Sender.StartsWith("국토교통부") && r3.Subject.StartsWith("자동차관리법"), r3.ToString());
+Check("메일 줄: 칸 없이 탭 구분", r2.Sender == "chang.jaesung@byd.com" && r2.Subject.StartsWith("RE: BYD"));
+var oldRows = new List<MailRow> { r1, r2 };
+var seen = MailList.Remember(new List<string>(), oldRows);
+var newRow = new MailRow("국토교통부 자동차정책과<a@molit.go.kr>", "자동차관리법 시행규칙 개정 의견조회", "2026/12/02 17:46", true);
+var found = MailList.FindNew(new List<MailRow> { newRow, r1, r2 }, new HashSet<string>(seen), 1);
+Check("새 메일: 처음 보는 줄 1건", found.Count == 1 && found[0].Subject.Contains("시행규칙"));
+Check("새 메일: 기록이 없으면(첫 실행) 상세 없음", MailList.FindNew(oldRows, new HashSet<string>(), 1).Count == 0);
+Check("새 메일: 늘어난 수만큼만", MailList.FindNew(new List<MailRow> { newRow, r1, r2 }, new HashSet<string> { "x" }, 1).Count == 1);
+var m0 = WebmailNotifier.Telegram.NewMailMessage(Array.Empty<string>(), new[] { "받은메일함 +1" }, 34, found, 0);
+var m1 = WebmailNotifier.Telegram.NewMailMessage(Array.Empty<string>(), new[] { "받은메일함 +1" }, 34, found, 1);
+var m2 = WebmailNotifier.Telegram.NewMailMessage(Array.Empty<string>(), new[] { "받은메일함 +1" }, 34, found, 2);
+Console.WriteLine("     휴대폰[수만] " + m0.Replace("\n", " / "));
+Console.WriteLine("     휴대폰[보낸사람] " + m1.Replace("\n", " / "));
+Console.WriteLine("     휴대폰[+제목] " + m2.Replace("\n", " / "));
+Check("휴대폰: 수만 → 이름·제목 없음", !m0.Contains("국토교통부") && !m0.Contains("시행규칙"));
+Check("휴대폰: 보낸 사람까지 → 제목 없음", m1.Contains("국토교통부 자동차정책과") && !m1.Contains("시행규칙") && !m1.Contains("molit"));
+Check("휴대폰: 보낸 사람 + 제목", m2.Contains("국토교통부 자동차정책과") && m2.Contains("시행규칙"));
+Check("받은메일함 목록 표시 판별", MailAnalyzer.InboxListShown(k0) && !MailAnalyzer.InboxListShown(MailAnalyzer.ParseScriptResult(Kotsa(tree0, "1 국토부 0/12통\n보낸사람 제목"))));
 
 // 8-3. 텔레그램 응답 해석·메시지 형식
 var upd = "{\"ok\":true,\"result\":[{\"update_id\":1,\"message\":{\"chat\":{\"id\":-100123,\"type\":\"group\"}}}," +

@@ -181,6 +181,29 @@ public static class Telegram
     }
 
     public static string NewMailMessage(IReadOnlyList<string> folderHits, IReadOnlyList<string> parts, int inboxUnread) =>
-        (folderHits.Count > 0 ? $"📬 [{string.Join(", ", folderHits)}] 새 메일" : "📬 새 업무메일") + "\n" +
-        string.Join(", ", parts) + $"\n받은메일함 안읽음 {inboxUnread}통";
+        NewMailMessage(folderHits, parts, inboxUnread, Array.Empty<MailRow>(), 0);
+
+    /// <summary>detail: 0 = 메일 수만, 1 = 보낸 사람(이름)까지, 2 = 보낸 사람 + 제목.</summary>
+    public static string NewMailMessage(IReadOnlyList<string> folderHits, IReadOnlyList<string> parts, int inboxUnread,
+        IReadOnlyList<MailRow> mails, int detail)
+    {
+        var lines = new List<string>
+        {
+            folderHits.Count > 0 ? $"📬 [{string.Join(", ", folderHits)}] 새 메일" : "📬 새 업무메일",
+        };
+        if (detail > 0 && mails.Count > 0)
+        {
+            foreach (var m in mails)
+                lines.Add(detail >= 2
+                    ? $"• {MailList.NameOnly(m.Sender)}\n   {MailList.Short(m.Subject, 80)}"
+                    : $"• {MailList.NameOnly(m.Sender)}");
+            if (folderHits.Count > 0) lines.Add(string.Join(", ", parts));
+        }
+        else
+        {
+            lines.Add(string.Join(", ", parts));
+        }
+        lines.Add($"받은메일함 안읽음 {inboxUnread}통");
+        return string.Join("\n", lines);
+    }
 }
