@@ -36,7 +36,7 @@ object MailList {
             """|(?:오전|오후|AM|PM)?\s*\d{1,2}:\d{2}(?::\d{2})?)"""
 
     /** 칸 전체가 날짜·시각인 경우(제목 속 "14:00 회의" 같은 글자와 구분). */
-    private val dateCellRe = Regex("^$DATE_CORE$", RegexOption.IGNORE_CASE)
+    private val dateCellRe = Regex("^(?:(?:오늘|어제|그제)\\s*)?$DATE_CORE$", RegexOption.IGNORE_CASE)
 
     /** 칸 안 어딘가에 연-월-일 + 시:분이 있는 경우(칸이 합쳐진 화면). */
     private val dateInRe = Regex("""\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}\s+\d{1,2}:\d{2}""")

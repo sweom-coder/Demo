@@ -97,7 +97,7 @@ object MailDates {
                     val d = runCatching { LocalDate.of(now.year, md.groupValues[1].toInt(), md.groupValues[2].toInt()) }.getOrNull()
                     // 연도가 없는 날짜가 내일 이후로 나오면 작년 메일
                     if (d != null && d.isAfter(now.toLocalDate().plusDays(1))) d.minusYears(1) else d
-                } else if (hasTime) now.toLocalDate() else null
+                } else if (hasTime) now.toLocalDate().minusDays(if (text.contains("그제")) 2 else if (text.contains("어제")) 1 else 0) else null
             }
         }
         return date?.atTime(hour, minute)

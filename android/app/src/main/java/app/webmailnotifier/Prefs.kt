@@ -10,8 +10,8 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 
 /**
- * 설정과 확인 상태. 아이디·비밀번호·OTP 는 저장하지 않는다(웹뷰의 비밀번호 저장·자동완성도 끔).
- * 앱 전용 저장소(SharedPreferences)에만 있고 외부로 보내지 않는다.
+ * 설정과 확인 상태. 앱 전용 저장소(SharedPreferences)에만 있고 외부로 보내지 않는다.
+ * 아이디·비밀번호는 여기에 두지 않고 LoginStore 가 Android Keystore 로 암호화해 따로 보관한다(OTP 는 저장하지 않음).
  */
 class Prefs(context: Context) {
     private val sp: SharedPreferences = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -50,6 +50,10 @@ class Prefs(context: Context) {
     var localOnly by bool("localOnly", false)
     /** 화면 캡처·최근 앱 미리보기에 메일 내용이 보이지 않게 함. */
     var secureScreen by bool("secureScreen", false)
+    /** 로그인 화면에서 넣은 아이디·비밀번호를 휴대폰 안에 암호화해 저장하고 다음 로그인 화면에 채운다. */
+    var saveLogin by bool("saveLogin", true)
+    /** 로그인 정보를 새로 저장했음을 화면에 한 번 알려야 하는지 */
+    var loginSavedNotice by bool("loginSavedNotice", false)
     /** 웹메일 화면 글자 크기(%) */
     var textZoom by int("textZoom", 100)
     /** 홈 목록에서 안읽은 메일만 보기 */

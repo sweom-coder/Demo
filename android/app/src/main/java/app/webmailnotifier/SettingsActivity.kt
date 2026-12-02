@@ -82,6 +82,25 @@ class SettingsActivity : Activity() {
         val maxH = number("로그인 유지시간(1~${Rules.MAX_TOTAL_HOURS}시간)", prefs.maxSessionHours)
         note("이 시간이 지나면 웹메일에서 자동 로그아웃합니다. 30분 전에 알림으로 예고하며, 지문 등 본인 확인을 하면 한 번에 ${Rules.EXTEND_STEP_HOURS}시간씩, 로그인 뒤 최대 ${Rules.MAX_TOTAL_HOURS}시간까지 늘릴 수 있습니다.")
 
+        section("로그인 정보")
+        val saveLogin = switch("아이디·비밀번호를 이 휴대폰에 저장하고 로그인 화면에 채우기", prefs.saveLogin)
+        note("로그인에 성공하면 그때 넣은 아이디·비밀번호를 안드로이드 보안 저장소(Keystore)의 열쇠로 암호화해 이 휴대폰 안에만 둡니다. 다음부터는 로그인 화면에 자동으로 채워지며, 로그인 버튼과 2차 인증(인증 앱)은 직접 하셔야 합니다. 인증번호(OTP)는 저장하지 않습니다. 이 스위치를 끄고 저장하면 저장된 값도 지웁니다.")
+        val loginState = TextView(this).apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); setPadding(0, dp(2), 0, dp(6)) }
+        fun showLoginState() {
+            loginState.text = LoginStore.idHint(this)?.let { "지금 저장된 로그인 정보: 아이디 $it" } ?: "지금 저장된 로그인 정보: 없음"
+        }
+        showLoginState()
+        box.addView(loginState)
+        box.addView(Button(this).apply {
+            text = "저장된 로그인 정보 지우기"
+            setOnClickListener {
+                LoginStore.clear(this@SettingsActivity)
+                LoginBridge.reset()
+                showLoginState()
+                Toast.makeText(this@SettingsActivity, "지웠습니다", Toast.LENGTH_SHORT).show()
+            }
+        })
+
         section("웹메일")
         val home = text("웹메일 주소", prefs.homeUrl, InputType.TYPE_TEXT_VARIATION_URI)
         val desktop = switch("웹메일을 원래 화면(컴퓨터용 배치)으로 열기(권장)", prefs.desktopMode)
@@ -109,6 +128,8 @@ class SettingsActivity : Activity() {
                 prefs.secureScreen = secure.isChecked
                 prefs.folders = folders.text.toString().split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }
                 prefs.keepAlive = keep.isChecked
+                prefs.saveLogin = saveLogin.isChecked
+                if (!saveLogin.isChecked) { LoginStore.clear(this@SettingsActivity); LoginBridge.reset(); LoginBridge.accepting = false }
                 prefs.maxSessionHours = maxH.int(10).coerceIn(1, Rules.MAX_TOTAL_HOURS)
                 val newHome = home.text.toString().trim()
                 if (newHome.startsWith("https://") || newHome.startsWith("http://")) prefs.homeUrl = newHome

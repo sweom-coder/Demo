@@ -51,7 +51,8 @@ import java.time.format.DateTimeFormatter
 
 /**
  * 앱 화면. [홈] 탭은 읽어 온 메일 목록(챙길 메일·오늘·어제)을 앱 화면으로 보여 주고,
- * [웹메일] 탭은 웹메일 원래 화면이다(로그인·메일 읽기·쓰기). 로그인은 항상 사용자가 직접 한다(아이디·비밀번호·OTP 저장 안 함).
+ * [웹메일] 탭은 웹메일 원래 화면이다(로그인·메일 읽기·쓰기). 로그인 버튼과 2차 인증은 항상 사용자가 직접 한다
+ * (설정에서 켠 경우 아이디·비밀번호는 휴대폰 안에 암호화해 두었다가 로그인 화면에 채워 준다. OTP 는 저장하지 않는다).
  * 화면을 닫아도(뒤로 가기) 웹메일은 로그인 상태로 남아 백그라운드 확인이 계속된다.
  */
 class MainActivity : Activity() {
@@ -146,7 +147,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         handler.removeCallbacks(minuteTick)
-        if (onHome) prefs.homeViewedAt = System.currentTimeMillis()
+        if (onHome) prefs.homeViewedAt = System.currentTimeMillis() else WebHolder.markWebUse()
         WebHolder.activityResumed = false
         super.onPause()
     }
@@ -365,6 +366,7 @@ class MainActivity : Activity() {
         if (started && onHome && !home) prefs.homeViewedAt = now
         if (!started || (!onHome && home)) newSince = prefs.homeViewedAt
         val cameBack = started && !onHome && home
+        if (!home || !onHome) WebHolder.markWebUse()   // 웹메일 화면에 들어갈 때·나올 때
         onHome = home
         homePane.visibility = if (home) View.VISIBLE else View.GONE
         WebHolder.webTabVisible = !home
@@ -392,6 +394,13 @@ class MainActivity : Activity() {
         if (!onHome && login != null && login != welcomedLogin && !MailService.store.isEmpty()) {
             welcomedLogin = login
             Toast.makeText(this, "로그인되었습니다. 아래 [홈]에서 메일 목록을 볼 수 있습니다.", Toast.LENGTH_LONG).show()
+        }
+        if (prefs.loginSavedNotice && !isFinishing && !isDestroyed) {
+            prefs.loginSavedNotice = false
+            AlertDialog.Builder(this)
+                .setTitle("로그인 정보를 저장했습니다")
+                .setMessage("방금 로그인한 아이디와 비밀번호를 이 휴대폰 안에 암호화해 저장했습니다. 다음부터는 로그인 화면에 자동으로 채워지니 로그인 버튼만 누르시면 됩니다(2차 인증은 그대로 직접).\n\n저장을 끄거나 지우려면 [설정] → 로그인 정보에서 할 수 있습니다.")
+                .setPositiveButton("확인", null).show()
         }
     }
 
@@ -481,12 +490,19 @@ class MainActivity : Activity() {
         empty.text = when {
             entries.isNotEmpty() -> ""
             prefs.loginAt == null -> "로그인하면 여기에 메일 목록이 보입니다.\n\n아래 [웹메일]에서 로그인해 주세요."
-            f != null && f != "" && !MailService.store.has(f) -> "이 메일함의 목록은 아직 읽지 못했습니다.\n\n웹메일 화면을 보고 있지 않을 때 자동으로 읽어 옵니다. 위의 새로고침을 눌러도 됩니다."
+            f != null && f != "" && !MailService.store.has(f) -> "이 메일함의 목록은 아직 읽지 못했습니다." + problemText(f)
             prefs.unreadOnly && !MailService.store.isEmpty() -> "안읽은 메일이 없습니다."
-            MailService.store.isEmpty() -> "아직 읽어 온 목록이 없습니다.\n\n위의 새로고침을 눌러 확인해 보세요."
+            MailService.store.isEmpty() -> "아직 읽어 온 목록이 없습니다." + problemText("")
             else -> "메일이 없습니다."
         }
         empty.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /** 목록을 읽지 못한 까닭과 다음에 해 볼 일. */
+    private fun problemText(folder: String): String {
+        val why = MailService.readProblem[folder] ?: (if (folder.isNotEmpty()) MailService.readProblem[""] else null)
+        return (if (why != null) "\n\n까닭: $why" else "") +
+            "\n\n위의 새로고침(↻)을 누르면 다시 읽어 봅니다. 계속 비어 있으면 메뉴(⋮) → [읽기 진단]의 내용을 복사해 보내 주세요."
     }
 
     private class RowHolder(val dot: View, val sender: TextView, val badge: TextView, val time: TextView, val subject: TextView, val reason: TextView)
@@ -687,7 +703,8 @@ class MainActivity : Activity() {
         m.menu.add(0, 2, 1, "알림 기준 다시 찾기")
         m.menu.add(0, 3, 2, "로그인 유지시간 연장")
         m.menu.add(0, 4, 3, "웹메일 처음 화면으로")
-        m.menu.add(0, 5, 4, "로그아웃 후 종료")
+        m.menu.add(0, 6, 4, "읽기 진단")
+        m.menu.add(0, 5, 5, "로그아웃 후 종료")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> pickFolders()
@@ -695,6 +712,7 @@ class MainActivity : Activity() {
                 3 -> askExtend()
                 4 -> confirm("웹메일 처음 화면으로 갈까요?\n공단 웹메일은 이 경우 로그아웃될 수 있습니다.") { WebHolder.loadHome(this); showTab(home = false) }
                 5 -> confirm("웹메일에서 로그아웃하고 알림을 끝낼까요?\n앱이 들고 있던 메일 목록도 함께 지웁니다.") { logoutAndExit() }
+                6 -> showDiagnosis()
             }
             true
         }
@@ -757,6 +775,33 @@ class MainActivity : Activity() {
                 checkNow()
             }
             .setNegativeButton("취소", null).show()
+    }
+
+    /**
+     * 읽기 진단: 앱이 웹메일 화면을 어떻게 보고 있는지(구조만, 보낸 사람·제목은 가림) 보여 주고 복사할 수 있게 한다.
+     * 홈 목록이 비거나 메일함·메일이 열리지 않을 때 원인을 찾는 데 쓴다.
+     */
+    private fun showDiagnosis() = scope.launch {
+        subtitle.text = "읽기 진단 중…"
+        val report = runCatching { Diagnose.report(this@MainActivity) }.getOrElse { "진단 중 오류: ${it.message ?: it.javaClass.simpleName}" }
+        refreshUi()
+        val view = TextView(this@MainActivity).apply {
+            text = report
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            setTextColor(TEXT)
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        AlertDialog.Builder(this@MainActivity)
+            .setTitle("읽기 진단")
+            .setView(android.widget.ScrollView(this@MainActivity).apply { addView(view) })
+            .setPositiveButton("복사") { _, _ ->
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("읽기 진단", report))
+                toast("복사했습니다. 대화창에 붙여 넣어 보내 주세요.")
+            }
+            .setNegativeButton("닫기", null).show()
     }
 
     private fun logoutAndExit() {

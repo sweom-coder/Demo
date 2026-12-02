@@ -1,7 +1,7 @@
 // 화면 읽기·조작 공용 함수. 각 스크립트(read_rows·open_folder·open_mail·find_editor·editing) 앞에 붙여 쓴다(Js.call).
 // 원칙: 최상위 페이지는 건드리지 않는다. 누를 때는 찾은 요소 자신만 누른다(줄 안의 '삭제' 같은 다른 링크를 찾아 들어가지 않는다).
 var wnDateRe = /\d{2,4}[\/.\-]\d{1,2}[\/.\-]\d{1,2}|\d{1,2}[\/.\-]\d{1,2}\s+\d{1,2}:\d{2}|(^|[^\d:])\d{1,2}:\d{2}(?![\d:]\d)/;
-var wnSizeRe = /\d+(\.\d+)?\s?(B|KB|MB|GB)\b/i;
+var wnSizeRe = /\d+(\.\d+)?\s?(bytes?|[KMG](B|bytes?)?|B)\b/i;   // 12KB · 1.2MB · 340B · 12K · 12Kbyte
 var wnLooseRe = /\d:\d{2}|\d{2,4}[\/.\-]\d{1,2}[\/.\-]\d{1,2}/;   // textContent 는 칸 사이 공백이 없어 느슨하게
 
 function wnNorm(s){ return (s || '').replace(/\s+/g, ''); }
@@ -9,59 +9,139 @@ function wnShown(el){ try { return el.getClientRects().length > 0; } catch (x) {
 function wnMaybeRow(t){ return !!t && t.length < 2000 && wnSizeRe.test(t) && wnLooseRe.test(t); }
 function wnIsRow(t){ return !!t && t.length < 2000 && wnSizeRe.test(t) && wnDateRe.test(t); }
 
-// 메일 작성 편집기(보이는 textarea·contenteditable·designMode)가 어느 프레임에든 열려 있는지
-function wnEditing(w, depth){
+// 글을 쓸 만한 크기로 화면에 보이는지(복사용 1px 입력 칸, 숨겨 둔 편집기는 '작성 중'으로 보지 않는다)
+function wnBig(el, w){
+  try {
+    var r = el.getBoundingClientRect();
+    if (r.width < 120 || r.height < 50) return false;
+    var s = w.getComputedStyle(el);
+    return !s || (s.visibility !== 'hidden' && s.display !== 'none');
+  } catch (x) { return false; }
+}
+// 메일 작성 편집기(글을 쓸 만한 크기로 보이는 textarea·contenteditable·designMode 프레임)가 어느 프레임에든 열려 있으면
+// 그 종류를 글자로 돌려준다(없으면 ''). 진단 화면에서 무엇 때문에 '작성 중'으로 봤는지 보여 주는 데도 쓴다.
+function wnEditingWhy(w, depth){
   try {
     var doc = w.document;
-    if (doc.designMode === 'on' || (doc.body && doc.body.isContentEditable)) return true;
-    var t = doc.querySelectorAll('textarea,[contenteditable=""],[contenteditable=true]');
-    for (var k = 0; k < t.length; k++) { var r = t[k].getBoundingClientRect(); if (r.width > 0 && r.height > 0) return true; }
-    if (depth < 4) for (var j = 0; j < w.frames.length; j++) if (wnEditing(w.frames[j], depth + 1)) return true;
+    if (doc.designMode === 'on' || (doc.body && doc.body.isContentEditable)) {
+      var fe = null; try { fe = w.frameElement; } catch (x0) { }
+      if (!fe || wnBig(fe, w.parent)) return 'designMode';
+    }
+    var t = doc.querySelectorAll('textarea,[contenteditable=""],[contenteditable=true],[contenteditable=plaintext-only]');
+    for (var k = 0; k < t.length; k++) {
+      if (t[k].readOnly || t[k].disabled) continue;
+      if (wnBig(t[k], w)) { var r = t[k].getBoundingClientRect(); return t[k].tagName.toLowerCase() + ' ' + Math.round(r.width) + 'x' + Math.round(r.height); }
+    }
+    if (depth < 4) for (var j = 0; j < w.frames.length; j++) { var y = wnEditingWhy(w.frames[j], depth + 1); if (y) return y; }
   } catch (e) { }
-  return false;
+  return '';
+}
+function wnEditing(w, depth){ return wnEditingWhy(w, depth) !== ''; }
+
+// 사람이 누른 것처럼 누른다(누르는 순간·떼는 순간에 반응하는 화면도 있으므로 순서대로 보낸다). 찾은 요소 자신만 누른다.
+function wnClick(el){
+  try {
+    var v = el.ownerDocument.defaultView, o = { bubbles: true, cancelable: true, view: v, button: 0 };
+    el.dispatchEvent(new v.MouseEvent('mousedown', o));
+    el.dispatchEvent(new v.MouseEvent('mouseup', o));
+  } catch (x) { }
+  el.click();
+}
+
+// 한 줄에서 칸별 글자를 뽑는다.
+function wnCells(e, doc){
+  var cells = [];
+  var tds = e.querySelectorAll('td,th,[role=cell],[role=gridcell]');
+  if (tds.length >= 3) {
+    for (var k = 0; k < tds.length; k++) { var x = (tds[k].innerText || '').trim(); if (x) cells.push(x); }
+  } else {
+    for (var k2 = 0; k2 < e.children.length; k2++) { var ch = e.children[k2]; if (!wnShown(ch)) continue; var y = (ch.innerText || '').trim(); if (y) cells.push(y); }
+    if (cells.length < 4) {
+      cells = [];
+      var tw = doc.createTreeWalker(e, 4, null), tn;
+      while ((tn = tw.nextNode()) && cells.length < 30) {
+        var tx = (tn.nodeValue || '').trim(), pe = tn.parentElement;
+        if (tx && pe && wnShown(pe)) cells.push(tx);
+      }
+    }
+  }
+  return cells;
+}
+// 안읽음 표시(굵은 글씨, unread 류 class)
+function wnUnread(e, w, doc){
+  var box = e, own = (e.textContent || '').trim();
+  while (box.parentElement && box.parentElement !== doc.body && (box.parentElement.textContent || '').trim().length <= own.length + 15) box = box.parentElement;
+  var cls = '';
+  for (var up = box, n2 = 0; up && n2 < 8; up = up.parentElement, n2++) { cls += ' ' + (typeof up.className === 'string' ? up.className : ''); if (up === e) break; }
+  cls += ' ' + Array.prototype.map.call(e.querySelectorAll('[class]'), function(n){ return typeof n.className === 'string' ? n.className : ''; }).join(' ');
+  var fw = 400; try { fw = parseInt((w.getComputedStyle(e).fontWeight || '400'), 10); } catch (x2) { }
+  var bold = fw >= 600 || !!e.querySelector('b,strong');
+  if (!bold) { var s = e.querySelectorAll('td,span,a,div'); for (var m = 0; m < s.length && m < 30; m++) { try { if (parseInt(w.getComputedStyle(s[m]).fontWeight, 10) >= 600) { bold = true; break; } } catch (x3) { } } }
+  return bold || /unread|unseen|noread|not_?read|new_?mail|\bnew\b/i.test(cls);
 }
 
 // 메일 목록의 줄을 찾는다(windows/WebmailNotifier/MailList.cs 의 ReadRowsJs 와 같은 방식).
 // 크기(KB·MB)와 날짜·시각이 함께 있는 가장 작은 요소를 한 줄로 보고 칸별 글자(c)·안읽음 표시(u)·요소(e)를 out 에 담는다.
-function wnScanRows(w, depth, out){
+function wnScanStrict(w, depth, out){
   var doc; try { doc = w.document; if (!doc || !doc.body) return; } catch (e) { return; }
-  var all = doc.body.getElementsByTagName('*');
-  for (var i = 0; i < all.length && out.length < 60; i++) {
-    var e = all[i], tag = e.tagName;
-    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'OPTION' || tag === 'SELECT') continue;
-    if (!wnMaybeRow(e.textContent || '') || !wnShown(e)) continue;
-    var inner = false;
-    for (var c = 0; c < e.children.length; c++) if (wnMaybeRow(e.children[c].textContent || '') && wnShown(e.children[c])) { inner = true; break; }
-    if (inner) continue;
-    var cells = [];
-    var tds = e.querySelectorAll('td,th,[role=cell],[role=gridcell]');
-    if (tds.length >= 3) {
-      for (var k = 0; k < tds.length; k++) { var x = (tds[k].innerText || '').trim(); if (x) cells.push(x); }
-    } else {
-      for (var k2 = 0; k2 < e.children.length; k2++) { var ch = e.children[k2]; if (!wnShown(ch)) continue; var y = (ch.innerText || '').trim(); if (y) cells.push(y); }
-      if (cells.length < 4) {
-        cells = [];
-        var tw = doc.createTreeWalker(e, 4, null), tn;
-        while ((tn = tw.nextNode()) && cells.length < 30) {
-          var tx = (tn.nodeValue || '').trim(), pe = tn.parentElement;
-          if (tx && pe && wnShown(pe)) cells.push(tx);
-        }
-      }
+  try {
+    var all = doc.body.getElementsByTagName('*');
+    for (var i = 0; i < all.length && out.length < 60; i++) {
+      var e = all[i], tag = e.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'OPTION' || tag === 'SELECT') continue;
+      if (!wnMaybeRow(e.textContent || '') || !wnShown(e)) continue;
+      var inner = false;
+      for (var c = 0; c < e.children.length; c++) if (wnMaybeRow(e.children[c].textContent || '') && wnShown(e.children[c])) { inner = true; break; }
+      if (inner) continue;
+      var cells = wnCells(e, doc);
+      var t = e.innerText || '';
+      if (!wnIsRow(t) && !wnIsRow(cells.join('\t'))) continue;
+      if (cells.length < 3) cells = [];
+      out.push({ t: t, c: cells, u: wnUnread(e, w, doc), e: e });
     }
-    var t = e.innerText || '';
-    if (!wnIsRow(t) && !wnIsRow(cells.join('\t'))) continue;
-    if (cells.length < 3) cells = [];
-    var box = e, own = (e.textContent || '').trim();
-    while (box.parentElement && box.parentElement !== doc.body && (box.parentElement.textContent || '').trim().length <= own.length + 15) box = box.parentElement;
-    var cls = '';
-    for (var up = box, n2 = 0; up && n2 < 8; up = up.parentElement, n2++) { cls += ' ' + (typeof up.className === 'string' ? up.className : ''); if (up === e) break; }
-    cls += ' ' + Array.prototype.map.call(e.querySelectorAll('[class]'), function(n){ return typeof n.className === 'string' ? n.className : ''; }).join(' ');
-    var fw = 400; try { fw = parseInt((w.getComputedStyle(e).fontWeight || '400'), 10); } catch (x2) { }
-    var bold = fw >= 600 || !!e.querySelector('b,strong');
-    if (!bold) { var s = e.querySelectorAll('td,span,a,div'); for (var m = 0; m < s.length && m < 30; m++) { try { if (parseInt(w.getComputedStyle(s[m]).fontWeight, 10) >= 600) { bold = true; break; } } catch (x3) { } } }
-    out.push({ t: t, c: cells, u: bold || /unread|unseen|noread|not_?read|new_?mail|\bnew\b/i.test(cls), e: e });
-  }
-  if (depth < 4) for (var j = 0; j < w.frames.length; j++) wnScanRows(w.frames[j], depth + 1, out);
+  } catch (x) { }
+  if (depth < 4) for (var j = 0; j < w.frames.length; j++) wnScanStrict(w.frames[j], depth + 1, out);
+}
+
+// 칸 전체가 날짜·시각인 글자("2026/12/02 09:35", "12/02 09:35", "09:35", "오늘 09:35", "오후 3:05")
+var wnDateCellRe = /^(오늘|어제|그제)?\s*(\d{2,4}[\/.\-]\d{1,2}[\/.\-]\d{1,2}\.?)?\s*(\(?[월화수목금토일]\)?)?\s*((오전|오후|AM|PM)?\s*\d{1,2}:\d{2}(:\d{2})?)?$/i;
+function wnIsDateCell(t){ t = (t || '').trim(); return t.length >= 4 && t.length <= 26 && /\d/.test(t) && wnDateCellRe.test(t); }
+
+// 느슨한 방식: 크기 표시가 없거나 모양이 다른 목록용. 날짜·시각만 들어 있는 칸을 찾고, 그 칸에서 위로 올라가
+// '날짜 칸이 하나뿐인 가장 큰 요소'를 한 줄로 본다. 메일함 목록(tree) 안은 보지 않는다. 엄격한 방식이 한 줄도 못 찾았을 때만 쓴다.
+function wnScanLoose(w, depth, out, tree){
+  var doc; try { doc = w.document; if (!doc || !doc.body) return; } catch (e) { return; }
+  try {
+    var all = doc.body.getElementsByTagName('*'), leaves = [];
+    for (var i = 0; i < all.length && leaves.length < 400; i++) {
+      var e = all[i], tag = e.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'OPTION' || tag === 'SELECT' || tag === 'INPUT') continue;
+      if (e.children.length > 2) continue;
+      var tc = e.textContent || '';
+      if (tc.length > 40 || !wnIsDateCell(tc) || !wnShown(e)) continue;
+      if (e.parentElement && wnIsDateCell(e.parentElement.textContent || '')) continue;   // 가장 바깥 날짜 칸만
+      if (tree && tree.contains(e)) continue;
+      leaves.push(e);
+    }
+    function count(el){ var n = 0; for (var k = 0; k < leaves.length; k++) if (el.contains(leaves[k])) n++; return n; }
+    var seen = [];
+    for (var a = 0; a < leaves.length && out.length < 60; a++) {
+      var row = leaves[a];
+      while (row.parentElement && row.parentElement !== doc.body && !/^(TBODY|THEAD|TABLE|UL|OL)$/.test(row.parentElement.tagName) &&
+             count(row.parentElement) === 1 && (row.parentElement.textContent || '').length < 2000) row = row.parentElement;
+      if (row === leaves[a] || seen.indexOf(row) >= 0) continue;
+      seen.push(row);
+      var cells = wnCells(row, doc);
+      if (cells.length < 3) continue;
+      out.push({ t: row.innerText || '', c: cells, u: wnUnread(row, w, doc), e: row, loose: true });
+    }
+  } catch (x) { }
+  if (depth < 4) for (var j = 0; j < w.frames.length; j++) wnScanLoose(w.frames[j], depth + 1, out, tree);
+}
+
+function wnScanRows(w, depth, out){
+  wnScanStrict(w, depth, out);
+  if (out.length === 0) wnScanLoose(w, depth, out, wnTree(w, 0));
 }
 
 // 메일 목록이 섞인 글자인지: 날짜+시각, 날짜·시각 바로 뒤의 크기, 페이지 번호, 크기 표시 3개 이상.
@@ -92,5 +172,77 @@ function wnTree(w, depth){
     }
     if (depth < 4) for (var j = 0; j < w.frames.length; j++) { var r = wnTree(w.frames[j], depth + 1); if (r) return r; }
   } catch (e) { }
+  return null;
+}
+
+// 메일함 목록에서 이름이 같은 메일함 요소를 찾는다(가장 안쪽 요소, 이름만 감싼 링크가 있으면 그 링크).
+// names: 찾을 이름들. 메일함 목록 영역을 못 찾았으면 모든 프레임에서 '이름(+안읽은 수)'만 든 요소를 찾는다.
+function wnFindFolder(names){
+  var wants = []; for (var n = 0; n < names.length; n++) { var x0 = wnNorm(names[n]); if (x0) wants.push(x0); }
+  if (!wants.length) return null;
+  function matches(el){
+    var x = wnNorm(el.textContent).replace(/^[\-·•▶▷+└├]+/, '');
+    if (!x || x.length > 60) return false;
+    var c = [x, x.replace(/\(?\d{1,5}\)?$/, '')];   // 뒤에 붙은 안읽은 수 제외
+    for (var i = 0; i < c.length; i++) for (var k = 0; k < wants.length; k++) {
+      if (c[i] === wants[k]) return true;
+      var m = /^\d{1,2}[.)]?(.+)$/.exec(c[i]);       // "1 국토부" 처럼 앞에 번호가 붙은 이름
+      if (m && m[1] === wants[k]) return true;
+    }
+    return false;
+  }
+  function inRoot(root){
+    var els = root.querySelectorAll('*'), hit = null;
+    for (var i = 0; i < els.length && !hit; i++) {
+      var e = els[i];
+      if (!wnShown(e) || !matches(e)) continue;
+      var deeper = false;
+      for (var c = 0; c < e.children.length; c++) if (matches(e.children[c])) { deeper = true; break; }
+      if (!deeper) hit = e;
+    }
+    if (!hit && root.nodeType === 1 && matches(root)) hit = root;
+    if (!hit) return null;
+    var a = hit.closest ? hit.closest('a') : null;   // 이름만 감싼 링크면 그 링크를 누른다
+    if (a && root.contains(a) && matches(a)) hit = a;
+    return hit;
+  }
+  var tree = wnTree(window, 0);
+  if (tree) return inRoot(tree);
+  function walk(w, depth){
+    try {
+      var d = w.document; if (d && d.body) { var h = inRoot(d.body); if (h) return h; }
+      if (depth < 4) for (var j = 0; j < w.frames.length; j++) { var r = walk(w.frames[j], depth + 1); if (r) return r; }
+    } catch (e) { }
+    return null;
+  }
+  return walk(window, 0);
+}
+
+// 로그인 화면의 아이디·비밀번호 칸을 찾는다: 보이는 비밀번호 칸이 하나뿐이고, 같은 form(없으면 같은 문서)에서
+// 그 앞에 보이는 글자 입력 칸(아이디)이 있을 때만. 비밀번호 변경 화면(칸 여러 개)이나 인증번호 칸은 대상이 아니다.
+function wnLoginForm(w, depth){
+  try {
+    var d = w.document;
+    function vis(e){
+      var r = e.getBoundingClientRect(), s = w.getComputedStyle(e);
+      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+    }
+    var pws = d.querySelectorAll('input[type=password]'), shown = [];
+    for (var i = 0; i < pws.length; i++) if (vis(pws[i])) shown.push(pws[i]);
+    if (shown.length === 1) {
+      var pw = shown[0];
+      if (!/otp|token|code|auth|cert|pin|sms|인증/i.test((pw.name || '') + ' ' + (pw.id || ''))) {
+        var ins = (pw.form || d).querySelectorAll('input'), id = null;
+        for (var k = 0; k < ins.length; k++) {
+          var e = ins[k];
+          if (e === pw) break;
+          var t = (e.getAttribute('type') || 'text').toLowerCase();
+          if ((t === 'text' || t === 'email' || t === 'tel') && !e.readOnly && !e.disabled && vis(e)) id = e;
+        }
+        if (id) return { id: id, pw: pw, sig: w.location.pathname + '|' + (id.name || id.id || '') + '|' + (pw.name || pw.id || '') };
+      }
+    }
+    if (depth < 4) for (var j = 0; j < w.frames.length; j++) { var r2 = wnLoginForm(w.frames[j], depth + 1); if (r2) return r2; }
+  } catch (x) { }
   return null;
 }

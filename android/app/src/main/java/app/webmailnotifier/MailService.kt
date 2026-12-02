@@ -57,6 +57,12 @@ class MailService : Service() {
         /** 홈 화면용 메일 목록(메모리에만 보관, 로그아웃·로그인 끊김 때 지움). */
         val store = MailStore()
 
+        /** 마지막 확인에서 목록을 읽은 과정(읽기 진단 화면용). 메일 내용은 담지 않는다. */
+        val readLog = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        /** 홈 목록이 비어 있을 때 보여 줄 까닭(메일함별, ""는 받은메일함). 읽어 오면 지운다. */
+        val readProblem = java.util.concurrent.ConcurrentHashMap<String, String>()
+
         /** 한 번 확인할 때 열어 보는 감시 메일함 수의 한도(확인이 길어지지 않게). */
         private const val MAX_FOLDER_VISITS = 3
 
@@ -79,8 +85,25 @@ class MailService : Service() {
 
     /** 목록을 읽으려다 실패한 횟수(메일함별, ""는 받은메일함). 두 번 실패하면 수가 늘 때까지 자동으로는 다시 누르지 않는다. */
     private val readFailures = HashMap<String, Int>()
-    private fun failed(folder: String) { readFailures[folder] = (readFailures[folder] ?: 0) + 1 }
+    private fun failed(folder: String, why: String) {
+        readFailures[folder] = (readFailures[folder] ?: 0) + 1
+        readProblem[folder] = why
+        note((if (folder.isEmpty()) "받은메일함" else folder) + " 읽기 실패: " + why)
+    }
+    private fun succeeded(folder: String) { readFailures.remove(folder); readProblem.remove(folder) }
     private fun mayTry(folder: String, manual: Boolean) = manual || (readFailures[folder] ?: 0) < 2
+    private fun note(line: String) { if (readLog.size < 80) readLog.add(line) }
+
+    /**
+     * 앱이 '받은메일함'을 눌러 목록을 받은메일함으로 돌려놓은 시각. 그 뒤로 사용자가 웹메일 화면을 만지지 않았으면
+     * 목록 머리글("받은메일함 33/1077통")을 읽지 못해도 지금 목록을 받은메일함으로 본다.
+     */
+    private var inboxSetAt = 0L
+    private fun inboxTrusted() = inboxSetAt > 0 && !WebHolder.userOnWeb && WebHolder.lastWebUseAt < inboxSetAt
+    /** 이번 확인에서 앱이 방금 받은메일함을 눌러 돌려놓았는지(사용자가 웹메일 탭에서 직접 새로고침을 누른 경우에도 읽을 수 있게). */
+    private var inboxClickedNow = false
+
+    private var loginAssist: kotlinx.coroutines.Job? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -222,6 +245,8 @@ class MailService : Service() {
         prefs.sessionExtraHours = 0
         prefs.expiryWarnedFor = 0
         store.clear()
+        readProblem.clear()
+        inboxSetAt = 0L
         Notifications.clearExpiry(this)
     }
 
@@ -260,6 +285,7 @@ class MailService : Service() {
         val url = WebHolder.peek()?.url ?: return
         if (url.startsWith("about:")) return
         val pwVisible = WebHolder.eval(asset("pw_visible")) == "true"
+        if (pwVisible) startLoginAssist() else { loginAssist?.cancel(); LoginBridge.accepting = false }
         if (prevPwVisible && !pwVisible) {
             markLoggedIn()
             Notifications.clearAlert(this)
@@ -268,6 +294,40 @@ class MailService : Service() {
             updateStatus()
         }
         prevPwVisible = pwVisible
+    }
+
+    // ───────────────────────── 로그인 정보 저장·자동 입력 ─────────────────────────
+
+    /**
+     * 로그인 화면이 떴을 때(설정에서 '로그인 정보 저장'을 켠 경우): 저장해 둔 아이디·비밀번호를 칸에 채우고,
+     * 사용자가 직접 넣는 값을 지켜본다(로그인에 성공하면 저장). 로그인 버튼과 2차 인증은 사용자가 직접 한다.
+     * 로그인 칸이 늦게 그려지는 화면을 위해 몇 번 다시 본다.
+     */
+    private fun startLoginAssist() {
+        loginAssist?.cancel()
+        if (!prefs.saveLogin) { LoginBridge.accepting = false; return }
+        loginAssist = scope.launch {
+            var filled = false
+            for (wait in longArrayOf(0L, 1200L, 2500L, 5000L)) {
+                delay(wait)
+                if (WebHolder.loggingOut || !WebHolder.exists() || !prefs.saveLogin) return@launch
+                val watch = jsString(call("login_watch"))
+                LoginBridge.accepting = watch == "ok" || watch == "watching"
+                if (!LoginBridge.accepting) continue
+                if (!filled) {
+                    val saved = LoginStore.load(this@MailService)
+                    filled = saved == null || jsString(call("login_fill", saved.id, saved.pw)) != "noform"
+                }
+                if (filled) return@launch
+            }
+        }
+    }
+
+    /** 방금 로그인에 쓴 아이디·비밀번호가 있으면 휴대폰 안에 암호화해 저장한다(웹메일 화면이 실제로 뜬 뒤에만 부른다). */
+    private fun saveLoginIfPending() {
+        val p = LoginBridge.take() ?: return
+        if (!prefs.saveLogin) return
+        if (LoginStore.save(this, p.id, p.pw)) prefs.loginSavedNotice = true
     }
 
     // ───────────────────────── 새 메일 확인 ─────────────────────────
@@ -302,6 +362,10 @@ class MailService : Service() {
         }
         checking = true
         lastAttempt = System.currentTimeMillis()
+        inboxClickedNow = false
+        readLog.clear()
+        note((if (manual) "직접 확인" else "자동 확인") + " " + now.format(DateTimeFormatter.ofPattern("HH:mm:ss")) +
+            " · 웹메일 화면 보는 중 " + WebHolder.userOnWeb + " · 앱 화면 켜짐 " + WebHolder.activityResumed)
         onStatusChanged?.invoke()
         val wl = wakeLock()
         var r: CheckResult
@@ -316,24 +380,30 @@ class MailService : Service() {
         try {
             if (!WebHolder.exists()) throw IllegalStateException("웹메일 화면이 없습니다. 앱을 열어 로그인해 주세요.")
             if (!networkAvailable()) throw IllegalStateException("인터넷에 연결되어 있지 않습니다.")
+            var reloadedPath = ""
             if (mayReload && prefs.refreshFramePath.isNotEmpty()) {
-                val reloaded = WebHolder.eval(MailAnalyzer.buildReloadFrameJs(prefs.refreshFramePath, prefs.refreshFrameUrl))
-                if (reloaded == "true") delay(renderWait)
+                val reloaded = call("reload_frame", prefs.refreshFramePath, prefs.refreshFrameUrl)
+                note("메일함 프레임(${prefs.refreshFramePath}) 새로고침: $reloaded")
+                if (reloaded == "true") { reloadedPath = prefs.refreshFramePath; delay(renderWait) }
             }
             if (WebHolder.topNavFailed) throw IllegalStateException("웹메일에 연결하지 못했습니다. 자동으로 다시 접속합니다.")
             page = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
             // 웹메일이 다른 화면(메일 본문·다른 메일함)에 있으면, 허용되는 경우에 한해 먼저 받은메일함으로 돌려놓고 읽는다
-            if (prefs.loginAt != null && !page.pwVisible && !MailAnalyzer.inboxListShown(page) && MailAnalyzer.looksLikeWebmail(page) &&
-                (mayReturn || (mayReload && !store.has(""))) && mayTry("", manual)
+            note("받은메일함 머리글 " + (if (MailAnalyzer.inboxListShown(page)) "보임" else "안 보임") +
+                " · 메일함 목록 " + (if (page.folderTree.isNotBlank()) "찾음" else "못 찾음") + " · 프레임 ${page.frames?.size ?: 0}개")
+            var inboxTried = false
+            if (prefs.loginAt != null && !page.pwVisible && !MailAnalyzer.inboxListShown(page) && !inboxTrusted() &&
+                MailAnalyzer.looksLikeWebmail(page) && (mayReturn || (mayReload && !store.has(""))) && mayTry("", manual)
             ) {
-                if (returnToInbox(renderWait)) readFailures.remove("") else failed("")
-                page = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
+                inboxTried = true
+                if (returnToInbox(renderWait)) page = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
             }
             tryAutoSetup(page)
             r = MailAnalyzer.analyze(page, prefs.criteria())
+            note("안읽은 수: " + r.message)
             if (r.status == CheckStatus.Ok) {
-                rows = readInboxRows(page, r, mayReload, renderWait)
-                folderRows = readFolderRows(page, mayReload, manual, renderWait)
+                rows = readInboxRows(page, r, mayReload, manual, inboxTried, reloadedPath, renderWait)
+                folderRows = readFolderRows(page, rows, mayReload, manual, renderWait)
             }
         } catch (e: Exception) {
             r = CheckResult(CheckStatus.Error, -1, "확인 실패: " + (e.message ?: e.javaClass.simpleName))
@@ -371,6 +441,7 @@ class MailService : Service() {
             CheckStatus.Ok -> {
                 prefs.sessionNotified = false
                 if (prefs.loginAt == null) markLoggedIn()
+                saveLoginIfPending()
                 notifyNewMail(r, page!!, rows, folderRows)
             }
             CheckStatus.LoginRequired -> {
@@ -385,39 +456,71 @@ class MailService : Service() {
     }
 
     /**
-     * 받은메일함 목록이 보일 때 메일 줄(보낸 사람·제목)을 읽는다. 읽지 못했으면 null.
-     * 받은메일함 수가 늘었거나 아직 목록을 읽은 적이 없으면, 웹메일 화면을 보고 있지 않을 때에 한해
-     * 목록 프레임을 받은메일함으로 돌려놓거나 새로고침해 읽는다(최상위는 건드리지 않고, 메일 작성 중이면 건드리지 않음).
+     * 받은메일함의 메일 줄(보낸 사람·제목)을 읽는다. 읽지 못했으면 null.
+     * 지금 목록이 받은메일함인지는 ① 목록 머리글("받은메일함 33/1077통") ② 앱이 받은메일함을 눌러 돌려놓은 뒤
+     * 사용자가 웹메일 화면을 만지지 않았는지로 가린다. 둘 다 아니면, 웹메일 화면을 보고 있지 않을 때에 한해
+     * 메일함 목록의 '받은메일함'을 눌러 돌려놓고 읽는다(최상위는 건드리지 않고, 메일 작성 중이면 누르지 않음).
      */
-    private suspend fun readInboxRows(page: PageSnapshot, r: CheckResult, mayReload: Boolean, renderWait: Long): List<MailRow>? {
+    private suspend fun readInboxRows(
+        page: PageSnapshot, r: CheckResult, mayReload: Boolean, manual: Boolean, alreadyTried: Boolean, reloadedPath: String, renderWait: Long,
+    ): List<MailRow>? {
         val increased = prefs.lastCount in 0 until r.count
         try {
-            val shown = MailAnalyzer.inboxListShown(page)
-            if (shown && increased && mayReload) {
+            var cur = page
+            var header = MailAnalyzer.inboxListShown(page)
+            if ((header || inboxTrusted()) && increased && mayReload) {
+                // 새 메일이 왔으면 목록을 새로 그리게 한다(이번 확인에서 이미 새로고침한 프레임이면 생략)
                 val listFrame = MailAnalyzer.inboxListFrame(page)
-                if (listFrame != null) {
-                    if (WebHolder.eval(MailAnalyzer.buildReloadFrameJs(listFrame.path, listFrame.url)) == "true") delay(renderWait)
-                } else if (!editing() && WebHolder.eval(asset("open_inbox")) == "true") {
-                    delay(renderWait)
-                }
-                val again = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
-                if (!MailAnalyzer.inboxListShown(again)) return null
-            } else if (!shown) {
-                // 새 메일이 왔는데 다른 화면이면(웹메일 화면을 보고 있지 않을 때만) 받은메일함으로 돌려놓고 읽는다
-                if (!(increased && mayReload) || !returnToInbox(renderWait)) return null
+                if (listFrame != null && listFrame.path != reloadedPath) {
+                    if (call("reload_frame", listFrame.path, listFrame.url) == "true") delay(renderWait)
+                } else if (listFrame == null) returnToInbox(renderWait)
+                cur = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
+                header = MailAnalyzer.inboxListShown(cur)
             }
-            return MailList.parse(call("read_rows"))
-        } catch (_: Exception) {
+            if (!header && !inboxTrusted() && !inboxClickedNow) {
+                // 지금 목록이 받은메일함인지 알 수 없다: 처음 읽거나 새 메일이 왔을 때, 웹메일 화면을 보고 있지 않으면 돌려놓고 읽는다
+                if (alreadyTried || !mayReload || !(increased || !store.has("")) || !mayTry("", manual)) {
+                    note("받은메일함 줄 읽기 건너뜀(지금 목록이 받은메일함인지 알 수 없음)")
+                    if (!store.has("") && !readProblem.containsKey("")) readProblem[""] = "웹메일 화면을 보고 계신 동안에는 화면을 건드리지 않아 아직 읽지 못했습니다"
+                    return null
+                }
+                if (!returnToInbox(renderWait)) return null
+                cur = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
+                header = MailAnalyzer.inboxListShown(cur)
+            }
+            val raw = call("read_rows")
+            val rows = MailList.parse(raw)
+            note("받은메일함 줄: 화면에서 찾은 줄 ${rawCount(raw)}개 · 해석한 줄 ${rows.size}개 · 머리글 " + (if (header) "보임" else "안 보임"))
+            // 줄이 없을 때: 머리글이 "0/0통"처럼 빈 메일함이라고 말해 줄 때만 빈 목록으로 받아들인다(목록을 잘못 지우지 않게)
+            if (rows.isEmpty() && (rawCount(raw) > 0 || MailAnalyzer.inboxTotal(cur) != 0)) {
+                failed("", if (rawCount(raw) > 0) "목록 줄은 찾았지만 보낸 사람·제목·날짜를 가려내지 못했습니다" else "웹메일 화면에서 메일 목록 줄을 찾지 못했습니다")
+                return null
+            }
+            succeeded("")
+            return rows
+        } catch (e: Exception) {
+            failed("", "읽는 중 오류: " + (e.message ?: e.javaClass.simpleName))
             return null
         }
     }
 
-    /** 목록 프레임을 받은메일함으로 돌려놓는다. 메일 작성 중이면 하지 않는다. 받은메일함 목록이 보이면 true. */
+    private fun rawCount(json: String?): Int =
+        runCatching { if (json.isNullOrBlank() || json == "null") 0 else org.json.JSONArray(json).length() }.getOrDefault(0)
+
+    /** 메일함 목록의 '받은메일함'을 눌러 목록을 받은메일함으로 돌려놓는다. 메일 작성 중이면 누르지 않는다. 눌렀으면 true. */
     private suspend fun returnToInbox(renderWait: Long): Boolean {
-        if (editing()) return false
-        if (WebHolder.eval(asset("open_inbox")) != "true") return false
+        val res = jsString(call("open_inbox"))
+        note("받은메일함 누르기: ${res ?: "응답 없음"}")
+        when (res) {
+            "ok" -> {}
+            "editing" -> { failed("", "쓰고 있는 글 칸이 있는 것으로 보여 웹메일 화면을 건드리지 않았습니다"); return false }
+            "notfound" -> { failed("", "메일함 목록에서 '받은메일함' 글자를 찾지 못했습니다"); return false }
+            else -> { failed("", "웹메일 화면에서 스크립트가 응답하지 않았습니다"); return false }
+        }
         delay(renderWait)
-        return MailAnalyzer.inboxListShown(MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract"))))
+        inboxSetAt = System.currentTimeMillis()
+        inboxClickedNow = true
+        return true
     }
 
     /**
@@ -425,33 +528,66 @@ class MailService : Service() {
      * 웹메일 화면을 보고 있지 않을 때에 한해 메일함 이름을 눌러 목록을 띄워 읽고 받은메일함으로 돌아온다.
      * 메일을 열지 않으므로 읽음 처리되지 않는다. 메일 작성 중이면 아무것도 누르지 않는다.
      */
-    private suspend fun readFolderRows(page: PageSnapshot, mayReload: Boolean, manual: Boolean, renderWait: Long): Map<String, List<MailRow>> {
+    private suspend fun readFolderRows(page: PageSnapshot, inboxRows: List<MailRow>?, mayReload: Boolean, manual: Boolean, renderWait: Long): Map<String, List<MailRow>> {
         val result = LinkedHashMap<String, List<MailRow>>()
         if (!mayReload) return result
         val counts = prefs.folderCounts
         val targets = prefs.folders.filter { name ->
-            val n = MailAnalyzer.extractFolderCount(page, name, prefs.refreshFramePath) ?: return@filter false
+            val n = MailAnalyzer.extractFolderCount(page, name, prefs.refreshFramePath)
+            if (n == null) { readProblem[name] = "웹메일의 메일함 목록에서 '$name'을 찾지 못했습니다(이름이 다른지 확인해 주세요)"; return@filter false }
             val prev = counts[name] ?: -1
             prev in 0 until n || (!store.has(name) && mayTry(name, manual))
         }.take(MAX_FOLDER_VISITS)
         if (targets.isEmpty()) return result
+        val inboxKeys = (inboxRows ?: store.items("").map { it.row }).map { it.key }
         var visited = false
         try {
             for (name in targets) {
                 val res = jsString(call("open_folder", name))
-                if (res == "editing") break
-                if (res != "ok") { failed(name); continue }
+                note("$name 누르기: ${res ?: "응답 없음"}")
+                if (res == "editing") { readProblem[name] = "쓰고 있는 글 칸이 있는 것으로 보여 웹메일 화면을 건드리지 않았습니다"; break }
+                if (res != "ok") {
+                    failed(name, when (res) {
+                        "notree" -> "웹메일 화면에서 메일함 목록을 찾지 못했습니다"
+                        "notfound" -> "메일함 목록에서 '$name'을 찾지 못했습니다"
+                        else -> "웹메일 화면에서 스크립트가 응답하지 않았습니다"
+                    })
+                    continue
+                }
                 visited = true
+                inboxSetAt = 0L
+                inboxClickedNow = false
                 delay(renderWait)
                 val p2 = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
-                val shown = if (MailAnalyzer.inboxListShown(p2)) false else MailAnalyzer.folderListShown(p2, name)
-                val rows = if (shown == false) emptyList() else MailList.parse(call("read_rows"))
-                // 눌러도 목록이 안 바뀌었거나, 다른 메일함 목록이거나, 머리글도 줄도 못 읽었으면 쓰지 않는다
-                if (shown == false || (shown == null && rows.isEmpty())) { failed(name); continue }
-                readFailures.remove(name)
+                val stillInbox = MailAnalyzer.inboxListShown(p2)
+                val shown = if (stillInbox) false else MailAnalyzer.folderListShown(p2, name)
+                val raw = call("read_rows")
+                val rows = MailList.parse(raw)
+                val sameAsInbox = rows.isNotEmpty() && rows.map { it.key } == inboxKeys
+                note("$name 줄: 화면 ${rawCount(raw)}개 · 해석 ${rows.size}개 · 머리글 " +
+                    (when (shown) { true -> "맞음"; false -> if (stillInbox) "받은메일함 그대로" else "다른 이름"; null -> "못 읽음" }) +
+                    (if (sameAsInbox) " · 받은메일함 목록과 같음" else ""))
+                // 눌러도 목록이 바뀌지 않았으면 쓰지 않는다. 머리글이 맞으면 빈 메일함도 받아들이고,
+                // 머리글을 못 읽었으면 받은메일함 목록을 알고 있고 그와 다른 줄이 있을 때만 그 메일함의 목록으로 본다.
+                val ok = when {
+                    stillInbox || sameAsInbox -> false
+                    shown == true -> rows.isNotEmpty() || rawCount(raw) == 0
+                    else -> rows.isNotEmpty() && inboxKeys.isNotEmpty()
+                }
+                if (!ok) {
+                    failed(name, when {
+                        stillInbox || sameAsInbox -> "메일함 이름을 눌렀지만 목록이 바뀌지 않았습니다"
+                        rows.isNotEmpty() -> "받은메일함 목록을 먼저 읽어야 이 메일함의 목록인지 가릴 수 있습니다"
+                        rawCount(raw) > 0 -> "목록 줄은 찾았지만 보낸 사람·제목·날짜를 가려내지 못했습니다"
+                        else -> "메일함을 열었지만 메일 목록 줄을 찾지 못했습니다"
+                    })
+                    continue
+                }
+                succeeded(name)
                 result[name] = rows
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            note("메일함 읽는 중 오류: " + (e.message ?: e.javaClass.simpleName))
         } finally {
             if (visited) runCatching { if (!returnToInbox(renderWait)) returnToInbox(renderWait) }
         }
@@ -548,12 +684,13 @@ class MailService : Service() {
             val renderWait = prefs.renderWaitSec.coerceIn(1, 30) * 1000L
             val page = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
             if (item.folder.isEmpty()) {
-                if (!MailAnalyzer.inboxListShown(page) && WebHolder.eval(asset("open_inbox")) == "true") delay(renderWait)
+                if (!MailAnalyzer.inboxListShown(page) && !inboxTrusted() && jsString(call("open_inbox")) == "ok") delay(renderWait)
             } else if (MailAnalyzer.inboxListShown(page) || MailAnalyzer.folderListShown(page, item.folder) != true) {
                 val res = jsString(call("open_folder", item.folder))
                 if (res == "editing") return "editing"
                 if (res == "ok") delay(renderWait)
             }
+            inboxSetAt = 0L   // 이제 웹메일 화면은 메일 본문(사용자가 보는 화면)
             return jsString(call("open_mail", item.row.sender, item.row.subject, item.row.date)) ?: "notfound"
         } catch (_: Exception) {
             return "notfound"
@@ -584,6 +721,7 @@ class MailService : Service() {
             markLoggedOut()
             prefs.seenMailKeys = emptyList()
             prevPwVisible = false
+            LoginBridge.reset()
             WebHolder.loggingOut = false
             updateStatus()
         }

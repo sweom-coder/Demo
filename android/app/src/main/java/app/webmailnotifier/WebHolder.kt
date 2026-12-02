@@ -50,6 +50,9 @@ object WebHolder {
     @Volatile var openPopups = 0
     /** 사용자가 웹메일 화면(탭이나 팝업)을 보고 있는지 — 이때는 자동으로 새로고침하거나 누르지 않는다. */
     val userOnWeb: Boolean get() = activityResumed && (webTabVisible || openPopups > 0)
+    /** 사용자가 웹메일 화면을 마지막으로 보던 시각(들어갈 때·나올 때 찍는다). 그 뒤로는 화면이 그대로라고 볼 수 있다. */
+    @Volatile var lastWebUseAt = 0L
+    fun markWebUse() { lastWebUseAt = System.currentTimeMillis() }
     @Volatile var loggingOut = false
     @Volatile var topNavFailed = false
     @Volatile var lastPageFinishedAt = 0L
@@ -73,6 +76,8 @@ object WebHolder {
         ctxWrapper = wrapper
         val w = WebView(wrapper)
         configure(w, Prefs(context))
+        // 로그인 화면에서 입력한 아이디·비밀번호를 앱이 받는 통로(받기만 하고 내주지 않는다). 팝업 창에는 달지 않는다.
+        w.addJavascriptInterface(LoginBridge, "WnLogin")
         web = w
         return w
     }
@@ -164,7 +169,7 @@ object WebHolder {
             s.useWideViewPort = true
             s.loadWithOverviewMode = true
         }
-        // 비밀번호 관리자·자동완성이 아이디/비밀번호를 저장하지 않도록
+        // 휴대폰의 비밀번호 관리자·자동완성(구글·삼성 계정 등 앱 밖)에는 아이디/비밀번호가 저장되지 않도록
         w.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         w.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         CookieManager.getInstance().setAcceptCookie(true)
@@ -342,8 +347,10 @@ object WebHolder {
             if (prefs.secureScreen) dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             openPopups++
+            markWebUse()
             dialog.setOnDismissListener {
                 openPopups = (openPopups - 1).coerceAtLeast(0)
+                markWebUse()
                 popup.destroy()
             }
             dialog.setOnKeyListener { d, keyCode, event ->

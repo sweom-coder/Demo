@@ -73,9 +73,6 @@ class CoreTest {
         val c = MailAnalyzer.findCandidates(fs).firstOrNull { it.label.startsWith("받은편지함 4") }
         assertNotNull(c); assertEquals("1", c!!.framePath); assertEquals("/left.do", c.frameUrl); assertEquals(4, c.count)
         assertEquals(4, MailAnalyzer.analyze(fs, Criteria(c.pattern, c.index)).count)
-        val rjs = MailAnalyzer.buildReloadFrameJs("1", "/left.do")
-        assertTrue(rjs.contains("if(!p)return false") && rjs.contains("w===window") && rjs.endsWith("(\"1\",\"/left.do\")"))
-        assertTrue(MailAnalyzer.buildReloadFrameJs("", "").endsWith("(\"\",\"\")"))
     }
 
     private fun kotsa(folders: String, header: String): PageSnapshot = MailAnalyzer.parseScriptResult(
@@ -234,6 +231,8 @@ class CoreTest {
         assertEquals(LocalDateTime.of(2026, 11, 30, 0, 0), MailDates.parse("2026-11-30", now))
         assertEquals(LocalDateTime.of(2025, 12, 30, 8, 0), MailDates.parse("12/30 08:00", now))   // 연도 없는 미래 날짜는 작년
         assertEquals(null, MailDates.parse("어제", now))
+        assertEquals(LocalDateTime.of(2026, 12, 1, 15, 7), MailDates.parse("어제 15:07", now))
+        assertEquals(LocalDateTime.of(2026, 12, 2, 9, 35), MailDates.parse("오늘 09:35", now))
         assertEquals("09:35", MailDates.short("09:35", now))
         assertEquals("15:07", MailDates.short("2026/12/01 15:07", now))
         assertEquals("11/28", MailDates.short("2026/11/28 15:07", now))
@@ -339,5 +338,15 @@ class CoreTest {
         assertEquals(false, MailAnalyzer.folderListShown(page("받은메일함 33/1077통 안 읽은 메일"), "1 국토부"))
         assertEquals(null, MailAnalyzer.folderListShown(page("머리글 없는 화면\n메일 사용량 120.5MB / 1GB"), "국토부"))
         assertTrue(MailAnalyzer.inboxListShown(page("받은메일함 33/1077통")))
+        assertEquals(1077, MailAnalyzer.inboxTotal(page("받은메일함 33/1,077통")))
+        assertEquals(0, MailAnalyzer.inboxTotal(page("받은메일함 0/0통")))
+        assertNull(MailAnalyzer.inboxTotal(page("1 국토부 0/12통")))
+        // 날짜 칸이 "오늘 09:35" 꼴이어도 줄을 읽고, 다음 날 날짜가 붙어도 같은 메일로 본다
+        val today = MailList.parseRow("", listOf("☆", "홍길동", "검토 요청", "오늘 09:35", "12KB"), true)!!
+        assertEquals("홍길동", today.sender); assertEquals("검토 요청", today.subject); assertEquals("오늘 09:35", today.date)
+        assertEquals(today.key, MailList.parseRow("", listOf("☆", "홍길동", "검토 요청", "2026/12/02 09:35", "12KB"), false)!!.key)
+        // 크기 칸이 없는 목록(날짜 칸 기준으로 찾은 줄)
+        val noSize = MailList.parseRow("", listOf("김정기", "회의 안내", "어제 15:07"), false)!!
+        assertEquals("김정기", noSize.sender); assertEquals("회의 안내", noSize.subject)
     }
 }

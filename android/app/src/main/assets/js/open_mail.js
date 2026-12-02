@@ -23,6 +23,6 @@ function main(sender, subject, date){
     }
   }
   if (/^(삭제|완전삭제|스팸신고|수신거부|차단)$/.test(wnNorm(el.textContent))) return 'unsafe';
-  el.click();
+  wnClick(el);
   return 'ok';
 }

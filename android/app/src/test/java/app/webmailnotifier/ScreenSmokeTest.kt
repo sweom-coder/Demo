@@ -49,10 +49,16 @@ class ScreenSmokeTest {
     @Before fun setUp() {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         MailService.store.clear()
+        MailService.readProblem.clear()
+        MailService.readLog.clear()
     }
 
     @After fun tearDown() {
         MailService.store.clear()
+        MailService.readProblem.clear()
+        MailService.readLog.clear()
+        LoginBridge.reset()
+        LoginBridge.accepting = false
         MailService.onStatusChanged = null
         WebHolder.destroy()
         WebHolder.activityResumed = false
@@ -160,6 +166,39 @@ class ScreenSmokeTest {
         assertEquals(22, prefs.quietStartHour); assertEquals(7, prefs.quietEndHour)
         assertEquals(10, prefs.maxSessionHours); assertFalse(prefs.localOnly); assertFalse(prefs.secureScreen)
         assertEquals(listOf("국토부"), prefs.folders)
+        assertTrue(prefs.saveLogin)                              // 로그인 정보 저장은 기본 켬
+    }
+
+    @Test fun settings_screen_shows_saved_login_state_and_can_clear_it() {
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        val root = controller.get().window.decorView
+        idle()
+        assertNotNull(findText(root, "지금 저장된 로그인 정보: 없음"))
+        (findText(root, "저장된 로그인 정보 지우기") as Button).performClick(); idle()
+        assertFalse(LoginStore.has(app))
+        assertNotNull(findText(root, "지금 저장된 로그인 정보: 없음"))
+    }
+
+    @Test fun empty_home_tells_why_the_list_could_not_be_read() {
+        Prefs(app).loginAt = LocalDateTime.now().minusHours(1)
+        MailService.readProblem[""] = "웹메일 화면에서 메일 목록 줄을 찾지 못했습니다"
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        idle()
+        val screen = texts(controller.get().window.decorView)
+        assertTrue(screen.toString(), screen.any {
+            it.startsWith("아직 읽어 온 목록이 없습니다") && it.contains("까닭: 웹메일 화면에서 메일 목록 줄을 찾지 못했습니다") && it.contains("읽기 진단")
+        })
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun diagnosis_report_lists_state_and_last_check_log() {
+        WebHolder.destroy()
+        MailService.readLog.add("직접 확인 07:44:10")
+        MailService.readProblem["국토부"] = "메일함 이름을 눌렀지만 목록이 바뀌지 않았습니다"
+        val text = kotlinx.coroutines.runBlocking { Diagnose.report(app) }
+        assertTrue(text, text.contains("읽기 진단") && text.contains("직접 확인 07:44:10"))
+        assertTrue(text, text.contains("읽지 못한 까닭(국토부): 메일함 이름을 눌렀지만 목록이 바뀌지 않았습니다"))
+        assertTrue(text, text.contains("웹메일 화면이 없습니다"))
     }
 
     private fun title(n: Notification) = n.extras.getCharSequence(Notification.EXTRA_TITLE).toString()

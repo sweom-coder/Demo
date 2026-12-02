@@ -63,6 +63,53 @@ const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringi
   await open('table-today.html');
   eq('find_editor: 편집기 없음', await p.evaluate(call('find_editor')), null);
 
+  // ── 머리글·크기 칸이 다른 화면: 날짜 칸 기준으로 줄을 찾는다 ──
+  await open('loose.html'); await p.waitForTimeout(200);
+  eq('read_rows: 크기 칸이 없는 목록', (await p.evaluate(call('read_rows'))).map(r => (r.u ? 'U ' : 'R ') + r.c.join(' | ')),
+    ['U 홍길동 | 고시 개정(안) 검토 요청 | 오늘 09:35', 'R 김정기 | 4차 정기회의 안내 | 2026/12/01 15:07']);
+  eq('editing: 1px 입력 칸·숨긴 편집기는 작성 중이 아님', await p.evaluate(call('editing')), false);
+  eq('open_inbox: 이름 글자를 누름', [await p.evaluate(call('open_inbox')), await log()], ['ok', ['folder:inbox']]);
+  eq('open_folder: 누르는 순간(mousedown)에 반응하는 메일함', [await p.evaluate(call('open_folder', '국토부')), await log()], ['ok', ['folder:molit']]);
+  eq('open_mail: 크기 칸이 없는 목록', [await p.evaluate(call('open_mail', '김정기', '4차 정기회의 안내', '2026/12/01 15:07')), await log()], ['ok', ['open:2']]);
+  await open('actions.html');
+  eq('open_inbox: 링크', [await p.evaluate(call('open_inbox')), await log()], ['ok', ['folder:inbox']]);
+  await p.evaluate(() => { const t = document.createElement('textarea'); t.style.width = '300px'; t.style.height = '100px'; document.body.appendChild(t); });
+  eq('open_inbox: 작성 중에는 누르지 않음', [await p.evaluate(call('open_inbox')), await log()], ['editing', []]);
+
+  // ── 하위 프레임만 새로고침 ──
+  await open('framed.html'); await p.waitForTimeout(200);
+  const fpath = await p.frames()[1].evaluate(() => { window.mark = 1; return location.pathname; });
+  eq('reload_frame: 주소가 다르면 건드리지 않음', await p.evaluate(call('reload_frame', '0', '/other.html')), false);
+  eq('reload_frame: 최상위는 새로고침하지 않음', await p.evaluate(call('reload_frame', '', '')), false);
+  eq('reload_frame: 하위 프레임 새로고침', await p.evaluate(call('reload_frame', '0', fpath)), true);
+  await p.waitForTimeout(300);
+  eq('reload_frame: 프레임이 새로 그려짐', await p.frames()[1].evaluate(() => window.mark === undefined), true);
+
+  // ── 읽기 진단: 구조만 남기고 글자는 가린다 ──
+  await open('actions.html');
+  const dg = await p.evaluate(call('diagnose', '국토부')), dtxt = JSON.stringify(dg);
+  check('diagnose: 줄·메일함 목록을 찾음', dg.strict === 4 && dg.tree && dg.tree.lines.some(l => l.includes('국토부')) && dg.headers.some(h => h.includes('받은메일함 34 / 1077')), dg);
+  check('diagnose: 보낸 사람·제목·주소는 남지 않음', !/홍길동|김정기|hong|molit|kotsa|고시|정기회의|관리자/.test(dtxt), dtxt.substring(0, 600));
+  check('diagnose: 날짜·크기는 그대로', dtxt.includes('2026/12/01 15:07') && dtxt.includes('328.75KB') && dtxt.includes('09:35'), dg.rows);
+  await open('loose.html'); await p.waitForTimeout(200);
+  const dg2 = await p.evaluate(call('diagnose', ''));
+  check('diagnose: 크기 칸이 없는 화면은 날짜 칸 방식과 주변 모양을 알려 줌', dg2.strict === 0 && dg2.loose === 2 && dg2.near.length > 0 && dg2.editing === '', dg2);
+
+  // ── 로그인 정보: 채우기는 칸만, 버튼은 누르지 않는다 ──
+  await open('login.html');
+  eq('login_fill: 아이디·비밀번호 채우기', [await p.evaluate(call('login_fill', 'eom', 'P@ss"w0rd\\')), await p.evaluate(() => [userid.value, passwd.value])], ['ok', ['eom', 'P@ss"w0rd\\']]);
+  eq('login_fill: 이미 글자가 있으면 덮어쓰지 않음', await p.evaluate(call('login_fill', 'eom', 'other')), 'hasvalue');
+  await p.evaluate(() => { passwd.value = ''; userid.value = 'someone'; });
+  eq('login_fill: 다른 아이디가 들어 있으면 채우지 않음', [await p.evaluate(call('login_fill', 'eom', 'pw')), await p.evaluate(() => passwd.value)], ['otherid', '']);
+  await open('login.html');
+  eq('login_watch: 지켜보기 시작(빈 칸은 알리지 않음)', [await p.evaluate(call('login_watch')), await log()], ['ok', []]);
+  await p.fill('#userid', 'eom'); await p.fill('#passwd', 'secret1'); await p.click('#go');
+  const notes = await log();
+  check('login_watch: 사용자가 넣은 값을 알려 줌', notes.length > 0 && notes[notes.length - 1] === 'eom/secret1/userid|passwd', notes);
+  eq('login_watch: 두 번 달지 않음', await p.evaluate(call('login_watch')), 'watching');
+  await open('login-otp.html');
+  eq('login_watch: 인증번호 칸·비밀번호 변경 화면은 대상이 아님', [await p.evaluate(call('login_watch')), await p.evaluate(call('login_fill', 'eom', 'pw')), await log()], ['noform', 'noform', []]);
+
   await b.close();
   console.log(fail ? `실패 ${fail}` : '모두 통과'); process.exit(fail ? 1 : 0);
 })();
