@@ -22,4 +22,13 @@ public static class UserIdle
         uint idleMs = unchecked((uint)Environment.TickCount - info.dwTime);
         return TimeSpan.FromMilliseconds(idleMs);
     }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint esFlags);
+
+    private const uint ES_CONTINUOUS = 0x80000000, ES_SYSTEM_REQUIRED = 0x00000001;
+
+    /// <summary>켜면 시스템 절전만 막는다(화면 끄기·잠금은 막지 않음). UI 스레드에서 호출.</summary>
+    public static void PreventSleep(bool on) =>
+        SetThreadExecutionState(on ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED : ES_CONTINUOUS);
 }

@@ -123,6 +123,7 @@ public sealed class MainForm : Form
         core.Navigate(_s.HomeUrl);
 
         _timer.Start();
+        UserIdle.PreventSleep(_s.PreventSleep);
         UpdateStatus();
     }
 
@@ -220,7 +221,7 @@ public sealed class MainForm : Form
     {
         var core = _web.CoreWebView2;
         if (!_s.KeepAliveEnabled || core is null || _loggingOut || _s.LoginAt is null) return;
-        bool idle = UserIdle.Get() >= TimeSpan.FromMinutes(Math.Max(1, _s.KeepAliveIdleLimitMin));
+        bool idle = !_s.KeepAliveAlways && UserIdle.Get() >= TimeSpan.FromMinutes(Math.Max(1, _s.KeepAliveIdleLimitMin));
         if (idle != _keepAlivePaused)
         {
             _keepAlivePaused = idle;
@@ -233,7 +234,8 @@ public sealed class MainForm : Form
     }
 
     /// <summary>창을 사용자가 보고 있지 않은지(트레이·최소화·다른 창 사용 중).</summary>
-    private bool NotInActiveUse => !Visible || WindowState == FormWindowState.Minimized || ActiveForm is null;
+    private bool NotInActiveUse => !Visible || WindowState == FormWindowState.Minimized || ActiveForm is null
+                                   || UserIdle.Get() >= TimeSpan.FromMinutes(2); // 창이 앞에 있어도 2분 넘게 입력이 없으면 안 쓰는 중
 
     private async Task RunCheckAsync(bool manual)
     {
@@ -543,6 +545,7 @@ public sealed class MainForm : Form
         if (f.ShowDialog(this) == DialogResult.OK)
         {
             _s.Save();
+            UserIdle.PreventSleep(_s.PreventSleep);
             UpdateStatus();
         }
     }
@@ -567,6 +570,7 @@ public sealed class MainForm : Form
         }
 
         _timer.Stop();
+        UserIdle.PreventSleep(false);
         _tray.Visible = false;
         _tray.Dispose();
     }
@@ -646,7 +650,8 @@ public sealed class MainForm : Form
             parts.Add($"자동 로그아웃 {l.AddHours(_s.MaxSessionHours):MM-dd HH:mm}");
         if (string.IsNullOrWhiteSpace(_s.CountRegex)) parts.Add("알림 기준 미설정 → 받은편지함에서 [알림 기준 찾기]");
         if (_s.KeepAliveEnabled && _s.LoginAt is not null)
-            parts.Add(_keepAlivePaused ? "로그인 유지 멈춤(PC 미사용)" : "로그인 유지 중");
+            parts.Add(_s.KeepAliveAlways ? "로그인 항상 유지" : _keepAlivePaused ? "로그인 유지 멈춤(PC 미사용)" : "로그인 유지 중");
+        if (_s.PreventSleep) parts.Add("절전 막는 중");
         if (_s.Folders.Count > 0) parts.Add("알림 메일함: " + (_s.InboxAlerts ? "받은메일함, " : "") + string.Join(", ", _s.Folders.Select(f => f.Name)));
         if (_s.TelegramEnabled) parts.Add(_s.LastPhoneError.Length == 0 ? "휴대폰 알림 켜짐" : "휴대폰 알림 실패: " + _s.LastPhoneError);
         _status.Text = string.Join("   |   ", parts);

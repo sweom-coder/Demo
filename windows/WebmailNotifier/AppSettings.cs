@@ -35,6 +35,10 @@ public sealed class AppSettings
     public bool KeepAliveEnabled { get; set; } = true;
     /// <summary>PC 입력이 이 시간(분) 이상 없으면 로그인 유지를 멈춤(자리 비움·화면 잠금).</summary>
     public int KeepAliveIdleLimitMin { get; set; } = 10;
+    /// <summary>PC를 안 쓸 때(자리 비움·화면 잠금)도 로그인 유지. 켜면 KeepAliveIdleLimitMin 은 무시.</summary>
+    public bool KeepAliveAlways { get; set; } = true;
+    /// <summary>앱이 실행 중인 동안 시스템 절전 진입을 막음(화면 꺼짐·잠금은 그대로).</summary>
+    public bool PreventSleep { get; set; }
 
     // ── 휴대폰 알림 (텔레그램) ──
     public bool TelegramEnabled { get; set; }
