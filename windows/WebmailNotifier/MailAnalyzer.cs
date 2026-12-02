@@ -100,14 +100,21 @@ public static class MailAnalyzer
 
     /// <summary>
     /// 지정한 하위 프레임만 새로고침한다. 최상위 문서는 절대 새로고침하지 않으며(강제 로그아웃 방지),
-    /// 프레임이 그 사이 다른 화면(메일 읽기·쓰기 등)으로 바뀌었으면 건드리지 않는다.
+    /// 프레임이 그 사이 다른 화면으로 바뀌었거나 메일 작성 편집기가 열려 있으면 건드리지 않는다.
     /// </summary>
     public static string BuildReloadFrameJs(string framePath, string expectedPathname) =>
         "(function(p,u){" +
         "if(!p)return false;var w=window,parts=p.split('.');" +
         "for(var i=0;i<parts.length;i++){w=w.frames[+parts[i]];if(!w)return false;}" +
         "if(w===window)return false;" +
-        "try{if(u&&w.location.pathname!==u)return false;w.location.reload();return true;}catch(e){return false;}" +
+        // 그 프레임(하위 포함)에 메일 작성 중인 편집기가 보이면 새로고침하지 않음 — 작성 중인 내용 보호
+        "function editing(x,d){try{var doc=x.document;" +
+        "if(doc.designMode==='on'||(doc.body&&doc.body.isContentEditable))return true;" +
+        "var t=doc.querySelectorAll('textarea,[contenteditable=\"\"],[contenteditable=true]');" +
+        "for(var k=0;k<t.length;k++){var r=t[k].getBoundingClientRect();if(r.width>0&&r.height>0)return true;}" +
+        "if(d<4)for(var j=0;j<x.frames.length;j++)if(editing(x.frames[j],d+1))return true;" +
+        "}catch(e){}return false;}" +
+        "try{if(u&&w.location.pathname!==u)return false;if(editing(w,0))return 'editing';w.location.reload();return true;}catch(e){return false;}" +
         "})(" + JsonSerializer.Serialize(framePath) + "," + JsonSerializer.Serialize(expectedPathname) + ")";
 
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(2);

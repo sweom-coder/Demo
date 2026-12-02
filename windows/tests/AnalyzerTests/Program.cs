@@ -1,5 +1,8 @@
 using WebmailNotifier;
 
+// 도구 모드: 브라우저 시험용으로 새로고침 스크립트 출력
+if (args.Length == 3 && args[0] == "--reload-js") { Console.Write(MailAnalyzer.BuildReloadFrameJs(args[1], args[2])); return 0; }
+
 int fail = 0, pass = 0;
 void Check(string name, bool ok, string detail = "")
 {

@@ -9,7 +9,30 @@ namespace WebmailNotifier;
 /// </summary>
 public static class Telegram
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    // 기관 프록시가 윈도우 로그인 인증(NTLM/Kerberos)을 요구하는 경우를 위해 기본 자격 증명을 프록시에 전달
+    private static readonly HttpClient Http = new(new HttpClientHandler
+    {
+        UseProxy = true,
+        DefaultProxyCredentials = System.Net.CredentialCache.DefaultCredentials,
+    })
+    { Timeout = TimeSpan.FromSeconds(15) };
+
+    /// <summary>연결 실패 원인을 사람이 알아볼 수 있게(프록시 인증·차단·DNS·시간초과·인증서).</summary>
+    public static string DescribeFailure(Exception ex)
+    {
+        var all = ex.Message + " " + ex.InnerException?.Message + " " + ex.InnerException?.InnerException?.Message;
+        string hint =
+            all.Contains("407") ? "기관 프록시 인증이 필요합니다(407)." :
+            all.Contains("403") ? "기관 프록시가 이 사이트를 차단했습니다(403)." :
+            ex is TaskCanceledException ? "응답이 없습니다(15초 초과). 방화벽에서 차단됐을 가능성이 큽니다." :
+            all.Contains("No such host", StringComparison.OrdinalIgnoreCase) || all.Contains("알려진 호스트") ? "api.telegram.org 주소를 찾지 못했습니다(DNS 차단)." :
+            all.Contains("SSL", StringComparison.OrdinalIgnoreCase) || all.Contains("certificate", StringComparison.OrdinalIgnoreCase) ? "보안 연결(인증서) 단계에서 실패했습니다." :
+            all.Contains("refused", StringComparison.OrdinalIgnoreCase) || all.Contains("거부") ? "연결이 거부됐습니다(방화벽)." :
+            "기관 네트워크에서 차단됐을 수 있습니다.";
+        var detail = all.Trim();
+        if (detail.Length > 200) detail = detail[..200] + "…";
+        return $"텔레그램 서버에 연결하지 못했습니다. {hint}\n\n[상세] {ex.GetType().Name}: {detail}";
+    }
     private const string Api = "https://api.telegram.org/bot";
 
     public sealed record SendResult(bool Ok, string Error);
@@ -32,7 +55,7 @@ public static class Telegram
         }
         catch (Exception ex)
         {
-            return new SendResult(false, "텔레그램 서버에 연결하지 못했습니다(" + ex.GetType().Name + "). 기관 네트워크에서 차단됐을 수 있습니다.");
+            return new SendResult(false, DescribeFailure(ex));
         }
     }
 
@@ -52,7 +75,7 @@ public static class Telegram
         }
         catch (Exception ex)
         {
-            return (null, "텔레그램 서버에 연결하지 못했습니다(" + ex.GetType().Name + "). 기관 네트워크에서 차단됐을 수 있습니다.");
+            return (null, DescribeFailure(ex));
         }
     }
 
