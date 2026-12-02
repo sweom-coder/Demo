@@ -200,4 +200,144 @@ class CoreTest {
         assertEquals("kotsa.or.kr", Rules.baseDomain("webmail.kotsa.or.kr"))
         assertEquals("example.com", Rules.baseDomain("a.b.example.com"))
     }
+
+    // Windows v0.6.1 과 같은 보강: 오늘 온 메일은 시각만, 다른 날짜 형식, 칸이 합쳐진 화면
+    @Test fun mail_rows_date_forms_and_key() {
+        val t1 = MailList.parseRow("", listOf("☆", "홍길동<hong@molit.go.kr>", "자동차 사이버보안 고시 개정(안) 검토 요청 삭제", "09:35", "12.3KB"), true)!!
+        assertEquals("홍길동<hong@molit.go.kr>", t1.sender); assertEquals("자동차 사이버보안 고시 개정(안) 검토 요청", t1.subject); assertEquals("09:35", t1.date)
+        val t2 = MailList.parseRow("", listOf("이순신", "회의 자료", "26.12.01 14:05", "1.1MB"), false)!!
+        assertEquals("이순신", t2.sender); assertEquals("26.12.01 14:05", t2.date)
+        val t3 = MailList.parseRow("", listOf("김민수", "[긴급] 14:00 회의실 변경", "오후 3:05", "8KB"), true)!!
+        assertEquals("[긴급] 14:00 회의실 변경", t3.subject); assertEquals("오후 3:05", t3.date)
+        val t4 = MailList.parseRow("", listOf("박영희", "출장 결과 보고", "12/01 18:20", "20KB"), false)!!
+        assertEquals("박영희", t4.sender); assertEquals("12/01 18:20", t4.date)
+        val t5 = MailList.parseRow("최현우<c@a.kr>\n보안점검 결과 회신\n2026/12/01 11:02\n3.2KB", listOf("최현우<c@a.kr>"), false)!!
+        assertEquals("보안점검 결과 회신", t5.subject)
+        val t6 = MailList.parseRow("", listOf("☆", "홍길동", "검토 요청", "삭제", "09:35", "12.3KB"), true)!!
+        assertEquals("검토 요청", t6.subject)
+
+        val today = MailRow("홍길동<hong@molit.go.kr>", "고시 개정 검토", "09:35", true)
+        val nextDay = MailRow("홍길동<hong@molit.go.kr>", "고시 개정 검토", "2026/12/02 09:35", false)
+        assertEquals(today.key, nextDay.key)
+        assertEquals(MailRow("a", "b", "오후 3:05", false).key, MailRow("a", "b", "2026/12/02 15:05", false).key)
+        val seenToday = MailList.remember(emptyList(), listOf(today))
+        assertTrue(MailList.findNew(listOf(nextDay), seenToday.toSet(), 1).isEmpty())
+    }
+
+    @Test fun mail_dates() {
+        val now = LocalDateTime.of(2026, 12, 2, 10, 0)
+        assertEquals(LocalDateTime.of(2026, 12, 2, 9, 35), MailDates.parse("09:35", now))
+        assertEquals(LocalDateTime.of(2026, 12, 2, 15, 5), MailDates.parse("오후 3:05", now))
+        assertEquals(LocalDateTime.of(2026, 12, 1, 15, 7), MailDates.parse("2026/12/01 15:07", now))
+        assertEquals(LocalDateTime.of(2026, 12, 1, 14, 5), MailDates.parse("26.12.01 14:05", now))
+        assertEquals(LocalDateTime.of(2026, 12, 1, 18, 20), MailDates.parse("12/01 18:20", now))
+        assertEquals(LocalDateTime.of(2026, 11, 30, 0, 0), MailDates.parse("2026-11-30", now))
+        assertEquals(LocalDateTime.of(2025, 12, 30, 8, 0), MailDates.parse("12/30 08:00", now))   // 연도 없는 미래 날짜는 작년
+        assertEquals(null, MailDates.parse("어제", now))
+        assertEquals("09:35", MailDates.short("09:35", now))
+        assertEquals("15:07", MailDates.short("2026/12/01 15:07", now))
+        assertEquals("11/28", MailDates.short("2026/11/28 15:07", now))
+        assertEquals("모름", MailDates.short("모름", now))
+    }
+
+    @Test fun mail_store_and_home_list() {
+        val now = LocalDateTime.of(2026, 12, 2, 10, 0)
+        val kw = Home.parseKeywords("국회, 의원실,긴급 , 의견조회,,의원실")
+        assertEquals(listOf("국회", "의원실", "긴급", "의견조회"), kw)
+
+        val a = MailRow("김정기<jkkim@kotsa.or.kr>", "4차 정기회의 안내", "2026/12/01 15:07", false)
+        val b = MailRow("박영희", "출장 결과 보고", "2026/11/28 18:20", true)
+        val store = MailStore()
+        assertTrue(store.isEmpty()); assertFalse(store.has(""))
+        // 처음 읽은 목록은 새 메일로 치지 않는다
+        assertTrue(store.update("", listOf(a, b), 1_000).isEmpty())
+        assertTrue(store.has("")); assertEquals(0L, store.items("")[0].firstSeenAt)
+
+        val c = MailRow("OO의원실<x@assembly.go.kr>", "자료 요구(자동차 사이버보안)", "09:35", true)
+        val d = MailRow("홍길동", "점심 약속", "09:40", true)
+        val fresh = store.update("", listOf(d, c, a, b, a), 2_000)
+        assertEquals(listOf(d, c), fresh)
+        assertEquals(4, store.items("").size)   // 같은 줄 중복 제거
+        assertEquals(2_000L, store.find("|" + c.key)!!.firstSeenAt)
+        // 다음 날 날짜 표시가 바뀌어도 처음 본 시각은 유지
+        store.update("", listOf(d, c.copy(date = "2026/12/02 09:35"), a, b), 3_000)
+        assertEquals(2_000L, store.items("").first { it.row.subject.startsWith("자료 요구") }.firstSeenAt)
+
+        val m = MailRow("국토교통부 자동차정책과<a@molit.go.kr>", "시행규칙 개정 관련", "2026/12/01 17:46", true)
+        val mRead = MailRow("국토교통부", "지난 회신", "2026/11/20 11:00", false)
+        assertTrue(store.update("1 국토부", listOf(m, mRead), 3_000).isEmpty())
+
+        assertEquals("국토부", Home.folderLabel("1 국토부")); assertEquals("국토부", Home.folderLabel("- 1. 국토부")); assertEquals("CSMS 심사", Home.folderLabel("CSMS 심사"))
+        assertEquals("낱말: 의원실", Home.importantReason(c, "", kw))
+        assertEquals("1 국토부", Home.importantReason(mRead, "1 국토부", kw))
+        assertEquals(null, Home.importantReason(d, "", kw))
+        assertEquals("낱말: 의견조회", Home.importantReason(MailRow("x", "개정안 의견 조회 요청", "09:00", true), "", kw))
+
+        val all = Home.build(store.all(), null, false, kw, 1_500, now)
+        val text = all.map { e -> when (e) { is HomeEntry.Header -> "# ${e.title} ${e.count}"; is HomeEntry.Mail -> (if (e.isNew) "N " else "  ") + e.item.row.subject + " @" + e.time + (e.reason?.let { " [$it]" } ?: "") } }
+        assertEquals(listOf(
+            "# 챙길 메일 2",
+            "N 자료 요구(자동차 사이버보안) @09:35 [낱말: 의원실]",
+            "  시행규칙 개정 관련 @17:46 [1 국토부]",
+            "# 오늘 1",
+            "N 점심 약속 @09:40",
+            "# 어제 1",
+            "  4차 정기회의 안내 @15:07",
+            "# 이전 2",
+            "  출장 결과 보고 @11/28",
+            "  지난 회신 @11/20 [1 국토부]",
+        ), text)
+        assertEquals(2, Home.newCount(store.all(), 1_500)); assertEquals(0, Home.newCount(store.all(), 5_000))
+
+        // 메일함별, 안읽은 메일만
+        val inboxUnread = Home.build(store.all(), "", true, kw, 5_000, now).filterIsInstance<HomeEntry.Mail>().map { it.item.row.subject }
+        assertEquals(listOf("자료 요구(자동차 사이버보안)", "점심 약속", "출장 결과 보고"), inboxUnread)
+        val folder = Home.build(store.all(), "1 국토부", false, kw, 5_000, now)
+        assertEquals(2, folder.filterIsInstance<HomeEntry.Mail>().size)
+        assertTrue((folder[0] as HomeEntry.Header).important)
+
+        // 감시 대상에서 뺀 메일함은 버리고, 로그아웃하면 모두 지운다
+        store.retain(listOf("다른함")); assertFalse(store.has("1 국토부")); assertTrue(store.has(""))
+        store.clear(); assertTrue(store.isEmpty()); assertFalse(store.has(""))
+    }
+
+    @Test fun session_extension_quiet_hours_state() {
+        assertEquals(10, Rules.sessionLimitHours(10, 0)); assertEquals(14, Rules.sessionLimitHours(10, 4)); assertEquals(16, Rules.sessionLimitHours(10, 8))
+        assertEquals(0, Rules.sessionLimitHours(0, 4)); assertEquals(16, Rules.sessionLimitHours(16, 4))
+        assertEquals(4, Rules.extendedExtra(10, 0)); assertEquals(6, Rules.extendedExtra(10, 4)); assertEquals(6, Rules.extendedExtra(10, 6))
+        assertTrue(Rules.canExtend(10, 0)); assertTrue(Rules.canExtend(10, 4)); assertFalse(Rules.canExtend(10, 6)); assertFalse(Rules.canExtend(16, 0)); assertFalse(Rules.canExtend(0, 0))
+        val login = LocalDateTime.of(2026, 12, 2, 8, 0)
+        assertEquals(20L, Rules.sessionRemaining(10, 0, login, LocalDateTime.of(2026, 12, 2, 17, 40))!!.toMinutes())
+        assertEquals(260L, Rules.sessionRemaining(10, 4, login, LocalDateTime.of(2026, 12, 2, 17, 40))!!.toMinutes())
+        assertEquals(null, Rules.sessionRemaining(0, 0, login, login)); assertEquals(null, Rules.sessionRemaining(10, 0, null, login))
+        assertFalse(Rules.sessionExpired(Rules.sessionLimitHours(10, 4), login, LocalDateTime.of(2026, 12, 2, 19, 0)))
+        assertTrue(Rules.sessionExpired(Rules.sessionLimitHours(10, 4), login, LocalDateTime.of(2026, 12, 2, 22, 1)))
+        assertEquals("3시간 20분", Rules.durationText(java.time.Duration.ofMinutes(200))); assertEquals("27분", Rules.durationText(java.time.Duration.ofMinutes(27))); assertEquals("2시간", Rules.durationText(java.time.Duration.ofMinutes(120)))
+
+        assertTrue(Rules.inQuietHours(true, 22, 7, LocalDateTime.of(2026, 12, 2, 23, 0)))
+        assertTrue(Rules.inQuietHours(true, 22, 7, LocalDateTime.of(2026, 12, 2, 6, 59)))
+        assertFalse(Rules.inQuietHours(true, 22, 7, LocalDateTime.of(2026, 12, 2, 7, 0)))
+        assertFalse(Rules.inQuietHours(false, 22, 7, LocalDateTime.of(2026, 12, 2, 23, 0)))
+        assertTrue(Rules.inQuietHours(true, 12, 13, LocalDateTime.of(2026, 12, 2, 12, 30)))
+
+        val h3 = java.time.Duration.ofHours(3)
+        assertEquals(Rules.HomeState.LoginNeeded, Rules.homeState(false, true, null))
+        assertEquals(Rules.HomeState.Disconnected, Rules.homeState(true, true, h3))
+        assertEquals(Rules.HomeState.Expiring, Rules.homeState(true, false, java.time.Duration.ofMinutes(30)))
+        assertEquals(Rules.HomeState.Ok, Rules.homeState(true, false, h3)); assertEquals(Rules.HomeState.Ok, Rules.homeState(true, false, null))
+
+        val mail = MailRow("OO의원실<x@assembly.go.kr>", "자료 요구", "09:35", true)
+        val n2 = Rules.importantNotice("의원실", mail, Rules.DETAIL_SUBJECT); assertEquals("[의원실] OO의원실", n2.title); assertEquals("자료 요구", n2.text)
+        val n1 = Rules.importantNotice("의원실", mail, Rules.DETAIL_SENDER); assertFalse((n1.title + n1.text).contains("자료 요구"))
+        val n0 = Rules.importantNotice("국토부", mail, Rules.DETAIL_COUNT, 2); assertEquals("[국토부] 챙길 메일 2통", n0.title); assertFalse((n0.title + n0.text).contains("의원실"))
+    }
+
+    @Test fun folder_list_header() {
+        fun page(text: String) = PageSnapshot("u", "t", text, false, false, null, "")
+        assertEquals(true, MailAnalyzer.folderListShown(page("받은메일함 34\n보낸메일함\n국토부 2 / 15통 안 읽은 메일\n홍길동 제목"), "1 국토부"))
+        assertEquals(true, MailAnalyzer.folderListShown(page("1 국토부 2/15통"), "국토부"))
+        assertEquals(false, MailAnalyzer.folderListShown(page("받은메일함 33/1077통 안 읽은 메일"), "1 국토부"))
+        assertEquals(null, MailAnalyzer.folderListShown(page("머리글 없는 화면\n메일 사용량 120.5MB / 1GB"), "국토부"))
+        assertTrue(MailAnalyzer.inboxListShown(page("받은메일함 33/1077통")))
+    }
 }

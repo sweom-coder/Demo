@@ -44,6 +44,12 @@ object WebHolder {
 
     /** 화면이 사용자 눈앞에 있는지(메일 작성 중일 수 있으므로 자동 새로고침을 피함). */
     @Volatile var activityResumed = false
+    /** 앱 화면에서 [웹메일] 탭이 보이는 중인지(홈 목록 화면이면 false). */
+    @Volatile var webTabVisible = false
+    /** 열려 있는 웹메일 팝업 창(메일 쓰기 등) 수. */
+    @Volatile var openPopups = 0
+    /** 사용자가 웹메일 화면(탭이나 팝업)을 보고 있는지 — 이때는 자동으로 새로고침하거나 누르지 않는다. */
+    val userOnWeb: Boolean get() = activityResumed && (webTabVisible || openPopups > 0)
     @Volatile var loggingOut = false
     @Volatile var topNavFailed = false
     @Volatile var lastPageFinishedAt = 0L
@@ -152,6 +158,7 @@ object WebHolder {
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         @Suppress("DEPRECATION")
         s.saveFormData = false
+        s.textZoom = prefs.textZoom.coerceIn(WebTools.TEXT_MIN, WebTools.TEXT_MAX)
         if (prefs.desktopMode) {
             s.userAgentString = desktopUserAgent(WebSettings.getDefaultUserAgent(w.context))
             s.useWideViewPort = true
@@ -241,6 +248,20 @@ object WebHolder {
         }
     }
 
+    /** 팝업 창 닫기. 글을 쓰는 중이면(편집기가 열려 있으면) 실수로 닫지 않도록 한 번 묻는다. */
+    private fun closePopup(a: Activity, popup: WebView, dialog: Dialog) {
+        try {
+            popup.evaluateJavascript(Js.call(a, "editing")) { r ->
+                if (r != "true" || a.isFinishing || a.isDestroyed) { dialog.dismiss(); return@evaluateJavascript }
+                AlertDialog.Builder(a).setMessage("작성 중인 내용이 있을 수 있습니다. 이 창을 닫을까요?")
+                    .setPositiveButton("닫기") { _, _ -> dialog.dismiss() }
+                    .setNegativeButton("계속 쓰기", null).show()
+            }
+        } catch (_: Exception) {
+            dialog.dismiss()
+        }
+    }
+
     private class Chrome(private val prefs: Prefs) : WebChromeClient() {
         override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
             val a = activity
@@ -309,15 +330,25 @@ object WebHolder {
                 override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message) =
                     this@Chrome.onCreateWindow(view, isDialog, isUserGesture, resultMsg)
             }
-            val frame = android.widget.FrameLayout(a).apply {
+            // 팝업(메일 쓰기·답장·전달 등)에도 맞춤 보기 도구 줄을 붙인다
+            val frame = android.widget.LinearLayout(a).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
                 fitsSystemWindows = true
-                addView(popup, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                addView(WebTools.bar(a, prefs, closeLabel = "닫기", onClose = { closePopup(a, popup, dialog) }) { popup },
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                addView(popup, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             }
             dialog.setContentView(frame)
-            dialog.setOnDismissListener { popup.destroy() }
+            if (prefs.secureScreen) dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            openPopups++
+            dialog.setOnDismissListener {
+                openPopups = (openPopups - 1).coerceAtLeast(0)
+                popup.destroy()
+            }
             dialog.setOnKeyListener { d, keyCode, event ->
                 if (keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) {
-                    if (popup.canGoBack()) popup.goBack() else d.dismiss()
+                    if (popup.canGoBack()) popup.goBack() else closePopup(a, popup, dialog)
                     true
                 } else false
             }

@@ -62,18 +62,32 @@ class SettingsActivity : Activity() {
         }
         box.addView(detail)
         val lock = switch("잠금화면에서도 보낸 사람·제목 표시", prefs.showOnLockScreen)
-        note("끄면 잠금화면에는 '새 업무메일'만 보이고, 잠금을 풀어야 보낸 사람·제목이 보입니다.")
+        note("끄면 잠금화면에는 '새 업무메일'만 보이고, 잠금을 풀어야 보낸 사람·제목이 보입니다. 휴대폰 설정에서 '잠금화면 알림 내용 숨기기'를 켜 두었다면 그 설정이 우선합니다.")
+        val localOnly = switch("알림을 이 휴대폰에만 표시(시계 등 연결 기기로 보내지 않음)", prefs.localOnly)
+
+        section("챙길 메일")
+        note("아래 메일함에 온 메일과, 보낸 사람·제목에 챙길 낱말이 들어 있는 메일은 '챙길 메일'로 따로 알리고 홈 목록 맨 위에 모읍니다.")
         val folders = text("따로 알릴 메일함(쉼표로 구분)", prefs.folders.joinToString(", "))
         note("메뉴 → [알림 받을 메일함]에서 웹메일의 메일함 목록을 보고 고를 수도 있습니다.")
+        val keywords = text("챙길 낱말(쉼표로 구분)", prefs.keywords)
+
+        section("조용한 시간")
+        val quiet = switch("조용한 시간에는 일반 메일을 소리 없이 알림", prefs.quietEnabled)
+        val quietStart = number("시작 시각(0~23시)", prefs.quietStartHour)
+        val quietEnd = number("끝 시각(0~23시)", prefs.quietEndHour)
+        note("이 시간에도 챙길 메일은 소리·진동으로 알립니다. 새 메일 확인 자체를 멈추려면 위 '확인 시작·끝 시각'을 쓰세요.")
 
         section("로그인 유지")
         val keep = switch("웹메일 로그인 유지(3분마다 '사용 중' 신호)", prefs.keepAlive)
-        val maxH = number("최대 로그인 유지시간(시간, 0이면 웹메일 정책에 맡김)", prefs.maxSessionHours)
+        val maxH = number("로그인 유지시간(1~${Rules.MAX_TOTAL_HOURS}시간)", prefs.maxSessionHours)
+        note("이 시간이 지나면 웹메일에서 자동 로그아웃합니다. 30분 전에 알림으로 예고하며, 지문 등 본인 확인을 하면 한 번에 ${Rules.EXTEND_STEP_HOURS}시간씩, 로그인 뒤 최대 ${Rules.MAX_TOTAL_HOURS}시간까지 늘릴 수 있습니다.")
 
         section("웹메일")
         val home = text("웹메일 주소", prefs.homeUrl, InputType.TYPE_TEXT_VARIATION_URI)
-        val desktop = switch("PC 화면으로 열기(권장)", prefs.desktopMode)
-        note("PC 화면 구조를 읽어 메일 수·보낸 사람·제목을 찾습니다. 바꾸면 앱을 완전히 종료했다가 다시 열어야 적용됩니다.")
+        val desktop = switch("웹메일을 원래 화면(컴퓨터용 배치)으로 열기(권장)", prefs.desktopMode)
+        note("원래 화면 구조를 읽어 메일 수·보낸 사람·제목을 찾습니다. 바꾸면 앱을 완전히 종료했다가 다시 열어야 적용됩니다.")
+        val secure = switch("화면 캡처·최근 앱 미리보기에 내용 숨기기", prefs.secureScreen)
+        note("켜면 이 앱 화면을 캡처할 수 없고, 최근 앱 목록의 미리보기에도 메일 내용이 보이지 않습니다.")
         val kw = text("로그인 화면 주소 키워드(보통 비움)", prefs.loginUrlKeyword)
 
         box.addView(Button(this).apply {
@@ -87,9 +101,15 @@ class SettingsActivity : Activity() {
                 prefs.missingAsZero = zero.isChecked
                 prefs.detail = (detail.checkedRadioButtonId - 1000).coerceIn(0, 2)
                 prefs.showOnLockScreen = lock.isChecked
+                prefs.localOnly = localOnly.isChecked
+                prefs.keywords = keywords.text.toString().split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+                prefs.quietEnabled = quiet.isChecked
+                prefs.quietStartHour = quietStart.int(22).coerceIn(0, 23)
+                prefs.quietEndHour = quietEnd.int(7).coerceIn(0, 23)
+                prefs.secureScreen = secure.isChecked
                 prefs.folders = folders.text.toString().split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }
                 prefs.keepAlive = keep.isChecked
-                prefs.maxSessionHours = maxH.int(10).coerceIn(0, 72)
+                prefs.maxSessionHours = maxH.int(10).coerceIn(1, Rules.MAX_TOTAL_HOURS)
                 val newHome = home.text.toString().trim()
                 if (newHome.startsWith("https://") || newHome.startsWith("http://")) prefs.homeUrl = newHome
                 prefs.desktopMode = desktop.isChecked

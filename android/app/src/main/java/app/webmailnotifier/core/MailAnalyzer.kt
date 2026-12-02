@@ -64,6 +64,20 @@ object MailAnalyzer {
         return page.frames?.lastOrNull { it.path.isNotEmpty() && inboxHeader.containsMatchIn(slice(hay, it)) }
     }
 
+    private val listHeader = Regex("""(?m)^[^\S\n]*([^\n/]{1,40}?)[^\S\n]*\d*[^\S\n]*/[^\S\n]*[\d,]+[^\S\n]*통""")
+
+    /**
+     * 지금 화면의 메일 목록이 그 메일함의 것인지. 목록 머리글("국토부 2/15통" 꼴)의 이름으로 가린다.
+     * true 맞음, false 다른 메일함, null 머리글을 찾지 못해 알 수 없음.
+     */
+    fun folderListShown(page: PageSnapshot, folderName: String): Boolean? {
+        val want = Home.folderLabel(folderName).filter { !it.isWhitespace() }
+        if (want.isEmpty()) return null
+        val names = listHeader.findAll(haystack(page)).map { m -> m.groupValues[1].filter { !it.isWhitespace() } }.filter { it.isNotEmpty() }.toList()
+        if (names.isEmpty()) return null
+        return names.any { it == want || it.endsWith(want) }
+    }
+
     /** 웹메일의 메일함 화면인지(메일함 영역이 보이거나 받은/보낸 메일함 글자가 있음). */
     fun looksLikeWebmail(page: PageSnapshot): Boolean =
         page.folderTree.isNotBlank() || Regex("""(받은|보낸)\s*(메일|편지)함""").containsMatchIn(haystack(page))

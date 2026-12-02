@@ -4,7 +4,24 @@ import org.json.JSONArray
 
 /** 메일 목록의 한 줄(보낸 사람·제목·날짜). unread: 굵게 표시 등 안읽음으로 보이는지. */
 data class MailRow(val sender: String, val subject: String, val date: String, val unread: Boolean) {
-    val key: String get() = "$date|$sender|$subject"
+    /**
+     * 같은 메일인지 가리는 열쇠. 날짜 대신 시:분만 쓴다 — 오늘 온 메일이 "09:35"로 보이다가
+     * 다음 날 "2026/12/02 09:35"로 바뀌어도 같은 메일로 보기 위함(시각이 없으면 날짜 전체).
+     */
+    val key: String get() = "${timeOf(date)}|$sender|$subject"
+
+    private companion object {
+        val timeRe = Regex("""(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2})""", RegexOption.IGNORE_CASE)
+
+        fun timeOf(date: String): String {
+            val m = timeRe.find(date) ?: return date
+            var h = m.groupValues[2].toInt()
+            val ap = m.groupValues[1].uppercase()
+            if ((ap == "오후" || ap == "PM") && h < 12) h += 12
+            if ((ap == "오전" || ap == "AM") && h == 12) h = 0
+            return "%02d:%s".format(h, m.groupValues[3])
+        }
+    }
 }
 
 /**
@@ -12,7 +29,17 @@ data class MailRow(val sender: String, val subject: String, val date: String, va
  * 메일을 열거나 읽음 처리하지 않고, 이미 화면에 보이는 글자만 읽는다. 스크립트는 assets/js/read_rows.js.
  */
 object MailList {
-    private val dateRe = Regex("""\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}\s+\d{1,2}:\d{2}""")
+    // 날짜 칸: "2026/12/02 09:35", "26.12.02 09:35", "12/02 09:35", "2026-12-02", "09:35", "오후 3:05"
+    private const val DATE_CORE =
+        """(?:\d{2,4}[/.\-]\d{1,2}[/.\-]\d{1,2}\.?(?:\s*\(?[월화수목금토일]\)?)?(?:\s+(?:오전|오후|AM|PM)?\s*\d{1,2}:\d{2}(?::\d{2})?)?""" +
+            """|\d{1,2}[/.\-]\d{1,2}\s+(?:오전|오후|AM|PM)?\s*\d{1,2}:\d{2}(?::\d{2})?""" +
+            """|(?:오전|오후|AM|PM)?\s*\d{1,2}:\d{2}(?::\d{2})?)"""
+
+    /** 칸 전체가 날짜·시각인 경우(제목 속 "14:00 회의" 같은 글자와 구분). */
+    private val dateCellRe = Regex("^$DATE_CORE$", RegexOption.IGNORE_CASE)
+
+    /** 칸 안 어딘가에 연-월-일 + 시:분이 있는 경우(칸이 합쳐진 화면). */
+    private val dateInRe = Regex("""\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}\s+\d{1,2}:\d{2}""")
     private val sizeRe = Regex("""^\d+(\.\d+)?\s?(B|KB|MB|GB)$""", RegexOption.IGNORE_CASE)
 
     fun parse(json: String?): List<MailRow> {
@@ -33,11 +60,17 @@ object MailList {
     /** 칸 목록(없으면 줄바꿈·탭으로 나눈 글자)에서 날짜 바로 앞 칸을 제목, 그 앞 칸을 보낸 사람으로 본다. */
     fun parseRow(text: String, cells: List<String>, unread: Boolean): MailRow? {
         val parts = (if (cells.size >= 3) cells else text.split('\t', '\n'))
-            .map { clean(it) }.filter { it.isNotEmpty() }
-        val di = parts.indexOfFirst { dateRe.containsMatchIn(it) }
-        if (di < 0) return null
-        val date = dateRe.find(parts[di])!!.value
-        fun meaningful(p: String) = p.length > 1 && !dateRe.containsMatchIn(p) && !sizeRe.matches(p)
+            .map { clean(it) }.filter { it.isNotEmpty() && it != "삭제" }   // 따로 떨어진 '삭제' 버튼 글자 제외
+        // 날짜 칸: 칸 전체가 날짜·시각인 것을 먼저, 없으면 칸 안에 '연-월-일 시:분'이 들어 있는 것
+        var di = parts.indexOfFirst { dateCellRe.matches(it) }
+        val date: String
+        if (di >= 0) date = parts[di]
+        else {
+            di = parts.indexOfFirst { dateInRe.containsMatchIn(it) }
+            if (di < 0) return null
+            date = dateInRe.find(parts[di])!!.value
+        }
+        fun meaningful(p: String) = p.length > 1 && !dateCellRe.matches(p) && !dateInRe.containsMatchIn(p) && !sizeRe.matches(p)   // ☆·아이콘 칸 제외
 
         val before = parts.take(di).filter { meaningful(it) }
         if (before.size >= 2) return MailRow(before[before.size - 2], before[before.size - 1], date, unread)
