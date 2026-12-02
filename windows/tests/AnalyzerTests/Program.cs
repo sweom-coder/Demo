@@ -170,6 +170,29 @@ Check("텔레그램: 메시지에 메일함·수만", msg.Contains("[국토부] 
     Check("인증서: 내장 Mozilla 목록 로드(110개 이상)", RootTrust.BundledCount > 110);
 }
 
+// 8-5. 설정 보존 (버전업·손상 대비) — 격리된 폴더에서만 실행
+if (Environment.GetEnvironmentVariable("WMN_TEST_SETTINGS") == "1")
+{
+    var dir = AppSettings.Dir; Directory.CreateDirectory(dir);
+    foreach (var f in Directory.GetFiles(dir)) File.Delete(f);
+    var file = Path.Combine(dir, "settings.json");
+    // 이전 버전이 저장한 설정(AppVersion 없음, 토큰·메일함 있음)
+    File.WriteAllText(file, "{\"TelegramTokenProtected\":\"ENC_TOKEN\",\"TelegramChatId\":\"987\",\"TelegramEnabled\":true,\"Folders\":[{\"Name\":\"1 국토부\",\"LastCount\":0}],\"MaxSessionHours\":0}");
+    var a = AppSettings.Load();
+    Check("설정 보존: 토큰·Chat ID·메일함 유지", a.TelegramTokenProtected == "ENC_TOKEN" && a.TelegramChatId == "987" && a.Folders.Count == 1 && a.Folders[0].Name == "1 국토부" && a.MaxSessionHours == 0);
+    Check("설정 보존: 새 항목은 기본값", a.KeepAliveAlways && a.InboxAlerts);
+    Check("설정 보존: 버전 기록·이전 설정 백업", a.AppVersion == AppSettings.CurrentVersion && File.Exists(Path.Combine(dir, "settings.vold.json")));
+    a.LastStatus = "x"; a.Save();
+    Check("설정 보존: 저장 시 직전 상태 백업", File.Exists(Path.Combine(dir, "settings.bak.json")));
+    File.WriteAllText(file, "{ 깨진 파일");
+    var b = AppSettings.Load();
+    Check("손상: 백업으로 복구(토큰 유지)", b.TelegramTokenProtected == "ENC_TOKEN" && b.LoadProblem.Contains("백업"));
+    Check("손상: 원본 보관", Directory.GetFiles(dir, "settings.broken-*.json").Length == 1);
+    File.Delete(Path.Combine(dir, "settings.bak.json")); File.WriteAllText(file, "{ 깨진 파일");
+    var c = AppSettings.Load();
+    Check("손상+백업없음: 기본값 + 안내", c.LoadProblem.Contains("기본값") && c.TelegramChatId == "");
+}
+
 // 9. 시간대·세션 만료
 var hs = new AppSettings { ActiveStartHour = 7, ActiveEndHour = 21 };
 Check("시간대 안 (9시)", hs.InActiveHours(new DateTime(2026, 12, 1, 9, 0, 0)));

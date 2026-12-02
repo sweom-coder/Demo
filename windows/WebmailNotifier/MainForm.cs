@@ -27,7 +27,7 @@ public sealed class MainForm : Form
     public MainForm(bool startHidden)
     {
         _startHidden = startHidden;
-        Text = "업무메일 알리미";
+        Text = $"업무메일 알리미 v{AppSettings.CurrentVersion}";
         Size = new Size(1280, 900);
         StartPosition = FormStartPosition.CenterScreen;
         Icon = Icons.Create(size: 32);
@@ -113,7 +113,7 @@ public sealed class MainForm : Form
         core.NavigationStarting += OnNavigationStarting;
         core.NavigationCompleted += async (_, _) => await DetectLoginAsync();
         core.NewWindowRequested += OnNewWindowRequested;
-        core.DocumentTitleChanged += (_, _) => Text = $"{core.DocumentTitle} - 업무메일 알리미";
+        core.DocumentTitleChanged += (_, _) => Text = $"{core.DocumentTitle} - 업무메일 알리미 v{AppSettings.CurrentVersion}";
 
         if (string.IsNullOrWhiteSpace(_s.HomeUrl))
         {
@@ -124,6 +124,9 @@ public sealed class MainForm : Form
 
         _timer.Start();
         UserIdle.PreventSleep(_s.PreventSleep);
+        SettingsForm.RefreshAutoStartPath();
+        if (_s.LoadProblem.Length > 0)
+            MessageBox.Show(this, _s.LoadProblem, "설정 파일", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         UpdateStatus();
     }
 
@@ -601,6 +604,13 @@ public sealed class MainForm : Form
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
         BringToFront();
+    }
+
+    /// <summary>새 버전 실행 시 요청을 받아 종료(일반 종료와 같이 로그아웃 후 닫음).</summary>
+    public void ExitForUpgrade()
+    {
+        _exiting = true;
+        Close();
     }
 
     private void ExitApp()

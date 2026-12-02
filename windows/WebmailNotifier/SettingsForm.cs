@@ -244,6 +244,19 @@ public sealed class SettingsForm : Form
         Close();
     }
 
+    /// <summary>자동 실행이 켜져 있는데 다른 폴더의 exe(이전 버전)를 가리키면 지금 exe 로 고친다.</summary>
+    internal static void RefreshAutoStartPath()
+    {
+        try
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+            if (k?.GetValue(RunName) is not string v) return;
+            var want = $"\"{Environment.ProcessPath}\" --tray";
+            if (!string.Equals(v, want, StringComparison.OrdinalIgnoreCase)) k.SetValue(RunName, want);
+        }
+        catch { /* 무시 */ }
+    }
+
     private static bool IsAutoStart()
     {
         using var k = Registry.CurrentUser.OpenSubKey(RunKey);

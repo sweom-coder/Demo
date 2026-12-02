@@ -1,5 +1,6 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace WebmailNotifier;
 
@@ -66,18 +67,70 @@ public sealed class AppSettings
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    /// <summary>이 설정을 마지막으로 저장한 프로그램 버전(버전이 바뀌면 자동 백업).</summary>
+    public string AppVersion { get; set; } = "";
+
+    /// <summary>설정 파일을 읽지 못해 기본값(또는 백업)으로 시작했는지. 원본은 settings.broken-*.json 으로 보관.</summary>
+    [JsonIgnore] public string LoadProblem { get; private set; } = "";
+
+    public static string CurrentVersion
+    {
+        get
+        {
+            var v = typeof(AppSettings).Assembly.GetName().Version;
+            return v is null ? "?" : $"{v.Major}.{v.Minor}.{v.Build}";
+        }
+    }
+
+    private static string BackupPath => Path.Combine(Dir, "settings.bak.json");
+
+    /// <summary>
+    /// 설정을 읽는다. 버전이 바뀌었으면 이전 설정을 settings.v{이전버전}.json 으로 백업한다.
+    /// 읽기에 실패하면 원본을 settings.broken-*.json 으로 보관하고(덮어쓰지 않음) 마지막 백업으로 복구를 시도한다.
+    /// </summary>
     public static AppSettings Load()
     {
+        if (!File.Exists(FilePath)) return new AppSettings { AppVersion = CurrentVersion };
         try
         {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOpts) ?? new AppSettings();
+            var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOpts) ?? throw new JsonException("빈 설정");
+            if (s.AppVersion != CurrentVersion)
+            {
+                try
+                {
+                    var tag = string.IsNullOrEmpty(s.AppVersion) ? "old" : s.AppVersion;
+                    File.Copy(FilePath, Path.Combine(Dir, $"settings.v{tag}.json"), overwrite: true);
+                }
+                catch { /* 백업 실패는 무시 */ }
+                s.AppVersion = CurrentVersion;
+                s.Save();
+            }
+            return s;
         }
-        catch
+        catch (Exception ex)
         {
-            // 손상된 설정은 무시하고 기본값으로 시작
+            var kept = Path.Combine(Dir, $"settings.broken-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+            try { File.Copy(FilePath, kept, overwrite: true); } catch { /* 무시 */ }
+            try
+            {
+                if (File.Exists(BackupPath))
+                {
+                    var b = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(BackupPath), JsonOpts);
+                    if (b is not null)
+                    {
+                        b.LoadProblem = $"설정 파일을 읽지 못해 마지막 백업으로 복구했습니다.\n원본 보관: {kept}\n({ex.Message})";
+                        b.AppVersion = CurrentVersion;
+                        return b;
+                    }
+                }
+            }
+            catch { /* 백업도 실패 */ }
+            return new AppSettings
+            {
+                AppVersion = CurrentVersion,
+                LoadProblem = $"설정 파일을 읽지 못해 기본값으로 시작했습니다.\n원본 보관: {kept}\n({ex.Message})",
+            };
         }
-        return new AppSettings();
     }
 
     public void Save()
@@ -85,6 +138,8 @@ public sealed class AppSettings
         Directory.CreateDirectory(Dir);
         var tmp = FilePath + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
+        // 정상 저장 직전 상태를 한 벌 보관(손상 시 복구용)
+        try { if (File.Exists(FilePath)) File.Copy(FilePath, BackupPath, overwrite: true); } catch { /* 무시 */ }
         File.Move(tmp, FilePath, overwrite: true);
     }
 
