@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// 릴리스 서명키는 저장소에 넣지 않는다. -PRELEASE_STORE_FILE=... 로 넘기지 않으면 debug 키로 서명.
+// 릴리스 서명키는 저장소에 넣지 않는다(GitHub Actions 비밀값으로 전달). 없으면 debug 키로 서명.
 val releaseStore = providers.gradleProperty("RELEASE_STORE_FILE").orNull
 
 android {
@@ -14,8 +14,8 @@ android {
         applicationId = "app.webmailnotifier"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     signingConfigs {
@@ -47,13 +47,14 @@ android {
     lint {
         abortOnError = false
     }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.activity:activity-ktx:1.9.3")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.work:work-runtime-ktx:2.10.0")
-    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    testImplementation("junit:junit:4.13.2")
+    // 단위 테스트(JVM)에서 쓸 실제 org.json 구현(안드로이드 기기에는 내장)
+    testImplementation("org.json:json:20240303")
 }
