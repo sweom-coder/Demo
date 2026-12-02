@@ -475,7 +475,7 @@ class MailService : Service() {
      * 감시 메일함에 온 메일과 챙길 낱말이 든 메일은 '챙길 메일'로 한 통씩 따로, 나머지는 한 번에 묶어 알린다.
      * 조용한 시간에는 묶음 알림을 소리 없이 띄운다(챙길 메일은 그대로 울림).
      */
-    private fun notifyNewMail(r: CheckResult, page: PageSnapshot, rows: List<MailRow>?, folderRows: Map<String, List<MailRow>>) {
+    internal fun notifyNewMail(r: CheckResult, page: PageSnapshot, rows: List<MailRow>?, folderRows: Map<String, List<MailRow>>) {
         val now = System.currentTimeMillis()
         val keywords = Home.parseKeywords(prefs.keywords)
         val detail = prefs.detail

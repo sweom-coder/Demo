@@ -403,7 +403,7 @@ class MainActivity : Activity() {
 
     private fun renderBanner(svc: MailService?) {
         val state = svc?.homeState() ?: if (prefs.loginAt == null) Rules.HomeState.LoginNeeded else Rules.HomeState.Ok
-        val remaining = svc?.sessionRemaining()
+        val remaining = Rules.sessionRemaining(prefs.maxSessionHours, prefs.sessionExtraHours, prefs.loginAt, LocalDateTime.now())
         var button: String? = null
         var showBar = false
         when (state) {
@@ -420,7 +420,7 @@ class MainActivity : Activity() {
             Rules.HomeState.Expiring -> {
                 banner.background = round(0xFFFFF3D6.toInt(), 12)
                 val left = if (remaining != null && !remaining.isNegative) Rules.durationText(remaining) else "잠시"
-                if (svc?.canExtend() == true) {
+                if (Rules.canExtend(prefs.maxSessionHours, prefs.sessionExtraHours)) {
                     bannerText.text = "$left 뒤 자동 로그아웃됩니다. 더 쓰려면 연장하세요."
                     button = "${Rules.EXTEND_STEP_HOURS}시간 연장"
                     bannerAction = { askExtend() }

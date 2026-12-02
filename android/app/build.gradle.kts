@@ -49,6 +49,8 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // 화면·알림 코드를 휴대폰 없이 실행해 보는 시험(Robolectric)에 앱 리소스가 필요하다
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -57,4 +59,6 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // 단위 테스트(JVM)에서 쓸 실제 org.json 구현(안드로이드 기기에는 내장)
     testImplementation("org.json:json:20240303")
+    // 화면(Activity)·서비스·알림 코드를 JVM 에서 실행해 보는 시험
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

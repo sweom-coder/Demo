@@ -29,7 +29,9 @@ jobs:
           gradle-version: "8.11.1"
 
       - name: 단위 테스트
-        run: gradle --no-daemon testDebugUnitTest
+        run: |
+          set -o pipefail
+          gradle --no-daemon testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/test.log"
 
       - name: 서명키 준비
         env:
@@ -53,7 +55,8 @@ jobs:
         run: |
           ARGS=""
           while IFS= read -r line; do [ -n "$line" ] && ARGS="$ARGS -P$line"; done < "$RUNNER_TEMP/sign.properties"
-          gradle --no-daemon assembleRelease $ARGS
+          set -o pipefail
+          gradle --no-daemon assembleRelease $ARGS 2>&1 | tee "$RUNNER_TEMP/build.log"
           VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk "out/WebmailNotifier-$VER.apk"
@@ -75,3 +78,36 @@ jobs:
           git add -A
           git commit -q -m "APK $VER from ${GITHUB_REF_NAME}@${GITHUB_SHA::7}"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" android-builds
+
+      - name: 실패 기록을 android-build-logs 브랜치에 올리기(이력 1개만 유지)
+        if: failure()
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p logs && cd logs
+          cp "$RUNNER_TEMP"/test.log . 2>/dev/null || true
+          # 서명 비밀값을 쓰는 빌드의 기록은 올리지 않는다
+          if [ -z "$KEYSTORE_PASSWORD" ]; then cp "$RUNNER_TEMP"/build.log . 2>/dev/null || true; fi
+          cp -r ../app/build/test-results . 2>/dev/null || true
+          git init -q -b android-build-logs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Build logs from ${GITHUB_REF_NAME}@${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" android-build-logs
+
+  # 웹메일 화면에서 실행하는 스크립트를 크롬 엔진에서 시험(APK 빌드와 따로 돈다)
+  page-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: 스크립트 시험
+        working-directory: android/tests/js
+        run: |
+          npm init -y > /dev/null
+          npm install --no-save playwright > /dev/null
+          npx playwright install --with-deps chromium > /dev/null
+          node run.js
