@@ -225,7 +225,8 @@ public sealed class MainForm : Form
         var core = _web.CoreWebView2;
         if (!_topNavFailed || core is null || _loggingOut) return;
         if (DateTime.Now - _lastRecover < TimeSpan.FromMinutes(1)) return;
-        if (!System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable()) return;
+        // 네트워크 사용 가능 여부(GetIsNetworkAvailable)는 VPN·가상 어댑터 환경에서 틀리게 나올 수 있어 조건으로 쓰지 않는다.
+        // 오프라인이면 다시 접속해도 같은 오류 화면이 뜰 뿐이고, 1분 간격이라 부담이 없다.
         _lastRecover = DateTime.Now;
         try
         {
@@ -306,16 +307,28 @@ public sealed class MainForm : Form
                 if (reloaded == "true")
                     await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(_s.RenderWaitSec, 1, 30)));
             }
-            if (_topNavFailed)
-                throw new InvalidOperationException("웹메일에 연결하지 못했습니다(인터넷 연결 확인). 자동으로 다시 접속합니다.");
             page = MailAnalyzer.ParseScriptResult(await core.ExecuteScriptAsync(MailAnalyzer.ExtractJs));
+            // 최상위 이동이 실패로 기록됐어도(다운로드·중단된 이동 등) 화면이 웹메일이면 정상으로 본다.
+            // 실제 연결 오류 화면일 때만 '연결 실패'로 처리한다.
+            if (_topNavFailed)
+            {
+                if (!MailAnalyzer.LooksLikeWebmail(page))
+                    throw new InvalidOperationException("웹메일에 연결하지 못했습니다(인터넷 연결 확인). 자동으로 다시 접속합니다.");
+                _topNavFailed = false;
+            }
             TryAutoSetup(page);
             r = MailAnalyzer.Analyze(page, _s);
             // 받은메일함 목록이 화면에 떠 있을 때만 메일 줄(보낸 사람·제목)을 읽는다
             if (r.Status == CheckStatus.Ok && MailAnalyzer.InboxListShown(page))
             {
-                try { rows = MailList.Parse(await core.ExecuteScriptAsync(MailList.ReadRowsJs)); }
-                catch { rows = new(); }
+                rows = await ReadRowsAsync(core);
+                // 숫자는 늘었는데 목록에 아직 새 줄이 안 보이면(목록이 늦게 그려지는 경우) 잠깐 기다렸다 다시 읽는다
+                bool increased = _s.LastCount >= 0 && r.Count > _s.LastCount && _s.SeenMailKeys.Count > 0;
+                for (int retry = 0; increased && retry < 2 && !rows.Any(x => !_s.SeenMailKeys.Contains(x.Key)); retry++)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3));
+                    rows = await ReadRowsAsync(core);
+                }
             }
         }
         catch (Exception ex)
@@ -370,8 +383,28 @@ public sealed class MainForm : Form
         UpdateStatus();
 
         if (manual)
-            MessageBox.Show(this, r.Message + FolderSummary(), "확인 결과", MessageBoxButtons.OK,
+            MessageBox.Show(this, r.Message + FolderSummary() + (r.Status == CheckStatus.Ok ? RowsSummary(page, rows) : ""), "확인 결과", MessageBoxButtons.OK,
                 r.Status == CheckStatus.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+    }
+
+    private static async Task<List<MailRow>> ReadRowsAsync(CoreWebView2 core)
+    {
+        try { return MailList.Parse(await core.ExecuteScriptAsync(MailList.ReadRowsJs)); }
+        catch { return new(); }
+    }
+
+    /// <summary>[지금 확인] 결과 창에 붙이는 메일 목록 읽기 점검(PC 화면에만 표시, 외부 전송 없음).</summary>
+    private static string RowsSummary(PageSnapshot? page, List<MailRow> rows)
+    {
+        if (page is null) return "";
+        if (!MailAnalyzer.InboxListShown(page))
+            return "\n\n[메일 목록 읽기] 받은메일함 목록이 화면에 없어 읽지 않았습니다.";
+        if (rows.Count == 0)
+            return "\n\n[메일 목록 읽기] 받은메일함 목록에서 메일 줄을 찾지 못했습니다. 새 메일 알림에 보낸 사람·제목이 나오지 않습니다.";
+        var sample = rows.Take(3).Select(m =>
+            $"· {(m.Unread ? "●" : "○")} {MailList.NameOnly(m.Sender)} | {MailList.Short(m.Subject, 40)} | {m.Date}");
+        return $"\n\n[메일 목록 읽기] {rows.Count}줄 읽음 (●안읽음 {rows.Count(m => m.Unread)}줄). 위에서 3줄:\n" +
+               string.Join("\n", sample) + "\n보낸 사람·제목이 바뀌어 보이면 이 창을 캡처해 주세요.";
     }
 
     /// <summary>

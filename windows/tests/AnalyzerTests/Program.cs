@@ -177,6 +177,23 @@ var found = MailList.FindNew(new List<MailRow> { newRow, r1, r2 }, new HashSet<s
 Check("새 메일: 처음 보는 줄 1건", found.Count == 1 && found[0].Subject.Contains("시행규칙"));
 Check("새 메일: 기록이 없으면(첫 실행) 상세 없음", MailList.FindNew(oldRows, new HashSet<string>(), 1).Count == 0);
 Check("새 메일: 늘어난 수만큼만", MailList.FindNew(new List<MailRow> { newRow, r1, r2 }, new HashSet<string> { "x" }, 1).Count == 1);
+// v0.6.1: 오늘 온 메일은 시각만("09:35"), 다른 날짜 형식, 칸이 합쳐진 화면
+var t1 = MailList.ParseRow("", new List<string> { "☆", "홍길동<hong@molit.go.kr>", "자동차 사이버보안 고시 개정(안) 검토 요청 삭제", "09:35", "12.3KB" }, true);
+Check("메일 줄: 시각만 있는 오늘 메일", t1 is not null && t1.Sender.StartsWith("홍길동") && t1.Subject == "자동차 사이버보안 고시 개정(안) 검토 요청" && t1.Date == "09:35", t1?.ToString());
+var t2 = MailList.ParseRow("", new List<string> { "이순신", "회의 자료", "26.12.01 14:05", "1.1MB" }, false);
+Check("메일 줄: 26.12.01 형식", t2 is not null && t2.Sender == "이순신" && t2.Subject == "회의 자료", t2?.ToString());
+var t3 = MailList.ParseRow("", new List<string> { "김민수", "[긴급] 14:00 회의실 변경", "오후 3:05", "8KB" }, true);
+Check("메일 줄: 제목 속 시각과 '오후 3:05' 구분", t3 is not null && t3.Subject == "[긴급] 14:00 회의실 변경" && t3.Date == "오후 3:05", t3?.ToString());
+var t4 = MailList.ParseRow("", new List<string> { "박영희", "출장 결과 보고", "12/01 18:20", "20KB" }, false);
+Check("메일 줄: 12/01 18:20 형식", t4 is not null && t4.Sender == "박영희" && t4.Subject == "출장 결과 보고", t4?.ToString());
+var t5 = MailList.ParseRow("최현우<c@a.kr>\n보안점검 결과 회신\n2026/12/01 11:02\n3.2KB", new List<string> { "최현우<c@a.kr>" }, false);
+Check("메일 줄: 칸이 부족하면 줄바꿈으로 나눠 읽음", t5 is not null && t5.Sender == "최현우<c@a.kr>" && t5.Subject == "보안점검 결과 회신", t5?.ToString());
+var today = new MailRow("홍길동<hong@molit.go.kr>", "고시 개정 검토", "09:35", true);
+var nextDay = today with { Date = "2026/12/02 09:35" };
+Check("열쇠: 다음 날 날짜가 붙어도 같은 메일", today.Key == nextDay.Key);
+Check("열쇠: 오후 3:05 = 15:05", new MailRow("a", "b", "오후 3:05", false).Key == new MailRow("a", "b", "2026/12/02 15:05", false).Key);
+var seenToday = MailList.Remember(new List<string>(), new[] { today });
+Check("새 메일: 날짜 표시만 바뀐 줄은 새 메일 아님", MailList.FindNew(new List<MailRow> { nextDay }, new HashSet<string>(seenToday), 1).Count == 0);
 var m0 = WebmailNotifier.Telegram.NewMailMessage(Array.Empty<string>(), new[] { "받은메일함 +1" }, 34, found, 0);
 var m1 = WebmailNotifier.Telegram.NewMailMessage(Array.Empty<string>(), new[] { "받은메일함 +1" }, 34, found, 1);
 var m2 = WebmailNotifier.Telegram.NewMailMessage(Array.Empty<string>(), new[] { "받은메일함 +1" }, 34, found, 2);
