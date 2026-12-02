@@ -14,8 +14,63 @@ public static class Telegram
     {
         UseProxy = true,
         DefaultProxyCredentials = System.Net.CredentialCache.DefaultCredentials,
+        // 검증은 윈도우 기본 그대로(오류가 있으면 거부). 진단용으로 받은 인증서 정보만 기록한다.
+        ServerCertificateCustomValidationCallback = (req, cert, chain, errors) =>
+        {
+            try
+            {
+                var root = chain is { ChainElements.Count: > 0 } ? chain.ChainElements[chain.ChainElements.Count - 1].Certificate : null;
+                _lastCert = $"인증서 {cert?.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.SimpleName, false)}" +
+                            $" / 발급자 {cert?.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.SimpleName, true)}" +
+                            (root is null ? "" : $" / 최상위 {root.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.SimpleName, false)}") +
+                            (errors == System.Net.Security.SslPolicyErrors.None ? " (정상)" : $" (오류: {errors})");
+            }
+            catch { /* 진단 정보만 */ }
+            if (errors == System.Net.Security.SslPolicyErrors.None) return true;
+            // 최상위 인증서를 몰라서(체인 오류)만 실패한 경우 → 내장 Mozilla 공인 CA 목록으로 재검증
+            if (errors == System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors && cert is not null
+                && RootTrust.ValidateWithBundledRoots(cert, chain))
+            {
+                _lastCert += " → 내장 공인 CA 목록으로 재검증 통과";
+                return true;
+            }
+            return false;
+        },
     })
     { Timeout = TimeSpan.FromSeconds(15) };
+
+    private static volatile string _lastCert = "";
+
+    /// <summary>
+    /// 외부 연결 진단: 텔레그램·카카오·구글(비교용)에 접속해 보고, 받은 인증서의 발급자를 보여준다.
+    /// 토큰 등 개인정보는 보내지 않는다.
+    /// </summary>
+    public static async Task<string> DiagnoseAsync()
+    {
+        var targets = new[]
+        {
+            ("텔레그램 봇 서버", "https://api.telegram.org/"),
+            ("카카오 API 서버", "https://kapi.kakao.com/"),
+            ("구글 (비교용)", "https://www.google.com/generate_204"),
+        };
+        var lines = new List<string>();
+        foreach (var (name, url) in targets)
+        {
+            _lastCert = "";
+            try
+            {
+                using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+                lines.Add($"✔ {name}: 연결됨 (HTTP {(int)resp.StatusCode})\n    {_lastCert}");
+            }
+            catch (Exception ex)
+            {
+                var msg = (ex.InnerException?.Message ?? ex.Message);
+                if (msg.Length > 120) msg = msg[..120] + "…";
+                lines.Add($"✖ {name}: {msg}\n    {(_lastCert.Length > 0 ? _lastCert : "(인증서 정보 없음)")}");
+            }
+        }
+        return string.Join("\n\n", lines);
+    }
 
     /// <summary>연결 실패 원인을 사람이 알아볼 수 있게(프록시 인증·차단·DNS·시간초과·인증서).</summary>
     public static string DescribeFailure(Exception ex)
@@ -31,7 +86,8 @@ public static class Telegram
             "기관 네트워크에서 차단됐을 수 있습니다.";
         var detail = all.Trim();
         if (detail.Length > 200) detail = detail[..200] + "…";
-        return $"텔레그램 서버에 연결하지 못했습니다. {hint}\n\n[상세] {ex.GetType().Name}: {detail}";
+        var cert = _lastCert.Length > 0 ? "\n[받은 인증서] " + _lastCert : "";
+        return $"텔레그램 서버에 연결하지 못했습니다. {hint}\n\n[상세] {ex.GetType().Name}: {detail}{cert}";
     }
     private const string Api = "https://api.telegram.org/bot";
 

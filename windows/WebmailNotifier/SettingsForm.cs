@@ -103,9 +103,19 @@ public sealed class SettingsForm : Form
             MessageBox.Show(this, r.Ok ? "보냈습니다. 휴대폰 텔레그램에서 알림이 왔는지 확인하세요." : "보내지 못했습니다.\n" + r.Error,
                 "테스트", MessageBoxButtons.OK, r.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         };
+        var diag = new Button { Text = "연결 진단", AutoSize = true };
+        diag.Click += async (_, _) =>
+        {
+            diag.Enabled = false;
+            var text = await Telegram.DiagnoseAsync();
+            diag.Enabled = true;
+            try { Clipboard.SetText(text); } catch { /* 무시 */ }
+            MessageBox.Show(this, text + "\n\n(이 결과는 클립보드에 복사됐습니다. 토큰 등 개인정보는 포함되지 않습니다.)",
+                "연결 진단", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        };
         Full(_tgEnabled);
         Row("봇 토큰", Inline(_tgToken, showToken));
-        Row("Chat ID", Inline(_tgChat, findChat, testSend));
+        Row("Chat ID", Inline(_tgChat, findChat, testSend, diag));
         Full(_tgStatus);
         Full(Hint("① 텔레그램에서 @BotFather → /newbot 으로 봇을 만들고 토큰을 붙여넣기\n" +
                   "② 휴대폰에서 만든 봇을 찾아 [시작] → ③ [찾기] → ④ [테스트 메시지 보내기]\n" +

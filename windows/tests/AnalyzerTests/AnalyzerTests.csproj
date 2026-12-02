@@ -9,5 +9,7 @@
     <Compile Include="../../WebmailNotifier/MailAnalyzer.cs" />
     <Compile Include="../../WebmailNotifier/AppSettings.cs" />
     <Compile Include="../../WebmailNotifier/Telegram.cs" />
+    <Compile Include="../../WebmailNotifier/RootTrust.cs" />
+    <EmbeddedResource Include="../../WebmailNotifier/Resources/mozilla-roots.pem" />
   </ItemGroup>
 </Project>

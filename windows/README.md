@@ -80,6 +80,7 @@
 
 ## 문제 해결
 
+- **텔레그램 "보안 연결(인증서) 단계에서 실패 … UntrustedRoot"**: 윈도우에 공인 최상위 인증서가 빠져 있는 경우입니다. 자동 루트 인증서 갱신이 꺼진 PC에서 흔합니다. v0.4.2부터는 이 경우에 한해 앱에 내장한 Mozilla 공인 CA 목록으로 다시 검증해 연결합니다. 사설 인증서와 백신·보안장비 인증서는 계속 거부합니다. 그래도 실패하면 [설정] → **[연결 진단]** 결과를 알려 주세요.
 - **텔레그램 "서버에 연결하지 못했습니다"**: 같은 PC의 크롬에서 `https://api.telegram.org/bot123:abc/getMe` 를 열어 보세요(가짜 토큰이라 안전합니다).
   - `{"ok":false,"error_code":401,"description":"Unauthorized"}` 가 보이면 → 네트워크는 열려 있습니다. 오류창의 [상세] 내용을 알려 주세요.
   - 차단 안내 페이지가 뜨거나 접속이 안 되면 → 기관 네트워크가 텔레그램 봇 서버를 막고 있습니다.
@@ -109,4 +110,5 @@ cd ../tests/AnalyzerTests && dotnet run
 | `../tools/화면구조확인_콘솔스크립트.js` | 크롬 콘솔에서 웹메일 프레임 구조·숫자 후보만 출력(메일 내용 제외) |
 | `SettingsForm.cs` / `Dialogs.cs` | 설정 창, 알림 기준 선택 창 |
 | `PopupForm.cs` | 메일 쓰기 등 웹메일 팝업 창 |
-| `Telegram.cs` / `SecretStore.cs` | 텔레그램 봇 전송, 봇 토큰 암호화 보관 |
+| `Telegram.cs` / `SecretStore.cs` | 텔레그램 봇 전송, 연결 진단, 봇 토큰 암호화 보관 |
+| `RootTrust.cs` / `Resources/mozilla-roots.pem` | 윈도우에 최상위 인증서가 없을 때만 쓰는 공인 CA 목록 재검증(MPL-2.0 목록) |

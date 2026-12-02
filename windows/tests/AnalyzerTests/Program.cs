@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using WebmailNotifier;
 
 // 도구 모드: 브라우저 시험용으로 새로고침 스크립트 출력
@@ -119,6 +121,40 @@ Check("텔레그램: chat not found → 안내문", !bad.Ok && bad.Error.Contain
 var msg = WebmailNotifier.Telegram.NewMailMessage(new[] { "국토부" }, new[] { "국토부 +1" }, 34);
 Console.WriteLine("     메시지 예시: " + msg.Replace("\n", " / "));
 Check("텔레그램: 메시지에 메일함·수만", msg.Contains("[국토부] 새 메일") && msg.Contains("34통"));
+
+// 8-4. 최상위 인증서 재검증 (UntrustedRoot 대응)
+{
+    X509Certificate2 MakeCa(string cn, X509Certificate2? issuer = null)
+    {
+        var key = RSA.Create(2048);
+        var req = new CertificateRequest("CN=" + cn, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+        req.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(req.PublicKey, false));
+        return issuer is null
+            ? req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5))
+            : req.Create(issuer, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(2), RandomNumberGenerator.GetBytes(8)).CopyWithPrivateKey(key);
+    }
+    X509Certificate2 MakeLeaf(string cn, X509Certificate2 issuer, string eku = "1.3.6.1.5.5.7.3.1")
+    {
+        var key = RSA.Create(2048);
+        var req = new CertificateRequest("CN=" + cn, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new Oid(eku) }, false));
+        return req.Create(issuer, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1), RandomNumberGenerator.GetBytes(8));
+    }
+    var publicRoot = MakeCa("Public Root");
+    var inter = MakeCa("Public Intermediate", publicRoot);
+    var leaf = MakeLeaf("api.example.org", inter);
+    var interceptRoot = MakeCa("AntiVirus SSL Scan Root");
+    var interceptLeaf = MakeLeaf("api.example.org", interceptRoot);
+    var trusted = new X509Certificate2Collection { new X509Certificate2(publicRoot.RawData) };
+    Check("인증서: 공인 루트 목록에 있으면 통과", RootTrust.ValidateWithRoots(leaf, new[] { new X509Certificate2(inter.RawData) }, trusted));
+    Check("인증서: 가로채기(사설) 루트는 거부", !RootTrust.ValidateWithRoots(interceptLeaf, Array.Empty<X509Certificate2>(), trusted));
+    Check("인증서: 서버용이 아닌 인증서 거부", !RootTrust.ValidateWithRoots(MakeLeaf("x", inter, "1.3.6.1.5.5.7.3.4"), new[] { new X509Certificate2(inter.RawData) }, trusted));
+    Check("인증서: 빈 목록이면 거부", !RootTrust.ValidateWithRoots(leaf, new[] { new X509Certificate2(inter.RawData) }, new X509Certificate2Collection()));
+    Console.WriteLine($"     내장 공인 CA 수: {RootTrust.BundledCount}");
+    Check("인증서: 내장 Mozilla 목록 로드(110개 이상)", RootTrust.BundledCount > 110);
+}
 
 // 9. 시간대·세션 만료
 var hs = new AppSettings { ActiveStartHour = 7, ActiveEndHour = 21 };
