@@ -125,6 +125,8 @@ public sealed class MainForm : Form
         _timer.Start();
         UserIdle.PreventSleep(_s.PreventSleep);
         SettingsForm.RefreshAutoStartPath();
+        // 이전 버전의 메일함 선택 창에서 잘못 고를 수 있었던 항목(상단 메뉴·메일 목록 글자) 정리
+        if (_s.Folders.RemoveAll(f => MailAnalyzer.IsNoiseLine(f.Name)) > 0) _s.Save();
         if (_s.LoadProblem.Length > 0)
             MessageBox.Show(this, _s.LoadProblem, "설정 파일", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         UpdateStatus();

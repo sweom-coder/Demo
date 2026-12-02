@@ -11,7 +11,7 @@ public sealed record FrameRange(string Path, string Url, int Start, int End);
 
 /// <summary>웹메일 화면에서 뽑아낸 내용. PwVisible: 보이는 비밀번호 입력칸, PwAny: 숨은 것 포함.</summary>
 public sealed record PageSnapshot(string Url, string Title, string Text, bool PwVisible, bool PwAny,
-    IReadOnlyList<FrameRange>? Frames = null);
+    IReadOnlyList<FrameRange>? Frames = null, string FolderTree = "");
 
 public sealed record CheckResult(CheckStatus Status, int Count, string Message);
 
@@ -47,13 +47,40 @@ public static class MailAnalyzer
               scan(w.frames[j], path === '' ? String(j) : path + '.' + j, depth + 1);
           }
           scan(window, '', 0);
+
+          // 메일함 목록 영역: '보낸메일함' 글자에서 위로 올라가되, 메일 목록(크기·날짜·페이지 번호)이
+          // 들어가기 직전 단계까지만. 같은 문서에 메일함 목록과 메일 목록이 함께 있는 웹메일 대응.
+          var tree = null;
+          function findTree(d){
+            var bad = /\d+(\.\d+)?\s?(KB|MB)\b|\d{4}[\/.\-]\d{1,2}[\/.\-]\d{1,2}\s+\d{1,2}:\d{2}|처음\s*이전/i;
+            var els = d.querySelectorAll('a,span,li,td,div,p,label,dt,dd');
+            var anchor = null;
+            for (var i = 0; i < els.length; i++) {
+              var t = (els[i].textContent || '').replace(/\s+/g, '');
+              if (/^보낸(메일|편지)함\d*$/.test(t)) { anchor = els[i]; break; }
+            }
+            if (!anchor) return '';
+            var best = anchor, cur = anchor.parentElement;
+            while (cur && cur !== d.documentElement && cur !== d.body) {
+              if (bad.test(cur.innerText || '')) break;
+              best = cur; cur = cur.parentElement;
+            }
+            return best.innerText || '';
+          }
+          (function walk(w, path, depth){
+            if (tree) return;
+            try { var x = findTree(w.document); if (x) { tree = { p: path, x: x.substring(0, 20000) }; return; } } catch (e) { }
+            if (depth < 4) for (var j = 0; j < w.frames.length; j++)
+              walk(w.frames[j], path === '' ? String(j) : path + '.' + j, depth + 1);
+          })(window, '', 0);
+
           var total = 0;
           for (var k = 0; k < f.length; k++) {
             var rem = Math.max(0, 80000 - total);
             if (f[k].x.length > rem) f[k].x = f[k].x.substring(0, rem);
             total += f[k].x.length;
           }
-          return { u: location.href, t: t, pv: pv, pa: pa, f: f };
+          return { u: location.href, t: t, pv: pv, pa: pa, f: f, tree: tree };
         })()
         """;
 
@@ -148,17 +175,47 @@ public static class MailAnalyzer
         "사용자 검색", "환경설정", "도움말", "FAQ", "웹메일", "주소록", "웹폴더", "로그아웃",
     };
 
+    /// <summary>메일함 목록 영역의 텍스트. 화면에서 잘라낸 영역(FolderTree)이 있으면 그것, 없으면 '보낸메일함'이 있는 프레임.</summary>
+    public static string FolderScope(PageSnapshot page)
+    {
+        if (!string.IsNullOrWhiteSpace(page.FolderTree)) return page.FolderTree;
+        var hay = Haystack(page);
+        var tree = page.Frames?.FirstOrDefault(f =>
+            Regex.IsMatch(hay[f.Start..Math.Min(f.End, hay.Length)], @"보낸\s*(메일|편지)함", RegexOptions.None, RegexTimeout));
+        return tree is null ? page.Text : hay[tree.Start..Math.Min(tree.End, hay.Length)];
+    }
+
+    /// <summary>메일함이 아닌 줄: 메일 크기·날짜·메일주소·페이지 번호·"…삭제"·"…님"·골라보기·메일함 관리 버튼 등.</summary>
+    public static bool IsNoiseLine(string line)
+    {
+        var t = line.Trim();
+        return Regex.IsMatch(t,
+            @"^\d+(\.\d+)?\s?(B|KB|MB|GB)$" +                         // 116.82KB
+            @"|^\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}" +                    // 2026/11/12 15:
+            @"|@|<|>" +                                               // 메일주소
+            @"|처음\s*이전|다음\s*마지막" +                           // 페이지 번호
+            @"|\s삭제$" +                                             // 목록의 '… 삭제' 버튼
+            @"|님$" +                                                 // 사용자 이름
+            @"|메일함\s*(관리|추가)" +
+            @"|^(중요|안\s*읽은|읽은|첨부|내게\s*쓴|보낸\s*사람)\s*메일" + // 골라보기
+            @"|^새창\s*쓰기$|^기본\s*메일$" +
+            @"|메일\s*쓰기|내게\s*쓰기|^골라\s*보\s*기",
+            RegexOptions.IgnoreCase, RegexTimeout);
+    }
+
     /// <summary>
     /// 메일함 목록 프레임(‘보낸메일함’이 있는 프레임)에서 메일함 이름과 안읽은 수를 뽑는다.
     /// "- 1 국토부", "받은메일함 33", 숫자가 다음 줄에 따로 있는 배지 형태를 모두 처리.
     /// </summary>
     public static List<(string Name, int Count)> ListFolders(PageSnapshot page)
     {
-        var hay = Haystack(page);
-        var tree = page.Frames?.FirstOrDefault(f =>
-            Regex.IsMatch(hay[f.Start..Math.Min(f.End, hay.Length)], @"보낸\s*(메일|편지)함", RegexOptions.None, RegexTimeout));
-        var text = tree is null ? page.Text : hay[tree.Start..Math.Min(tree.End, hay.Length)];
-
+        var text = FolderScope(page);
+        if (string.IsNullOrWhiteSpace(page.FolderTree))
+        {
+            // 영역을 못 잘라낸 경우: 상단 메뉴를 건너뛰고 '받은메일함'부터 읽는다
+            var m0 = Regex.Match(text, @"(^|\n)[^\S\n]*받은\s*(메일|편지)함", RegexOptions.None, RegexTimeout);
+            if (m0.Success) text = text[m0.Index..];
+        }
         var result = new List<(string Name, int Count)>();
         foreach (var raw in text.Split('\n'))
         {
@@ -172,7 +229,7 @@ public static class MailAnalyzer
                 continue;
             }
             if (line.Length > 30 || line.Contains('|') || line.Contains("GB") || line.Contains('%') ||
-                line.Contains("Copyright", StringComparison.OrdinalIgnoreCase)) continue;
+                line.Contains("Copyright", StringComparison.OrdinalIgnoreCase) || IsNoiseLine(line)) continue;
 
             int count = 0;
             var m = Regex.Match(line, @"^(.*?\S)\s*\(?(\d{1,5})\)?$");
@@ -182,8 +239,9 @@ public static class MailAnalyzer
                 name = m.Groups[1].Value.Trim();
                 count = int.Parse(m.Groups[2].Value);
             }
-            name = Regex.Replace(name, @"\s+", " ");
-            if (name.Length < 2 || NonFolderLines.Contains(name) || NonFolderLines.Contains(name.Replace(" ", ""))) continue;
+            name = Regex.Replace(name, @"\s*✔?\s*수신\s*확인$", "");   // '보낸메일함 ✔수신확인'
+            name = Regex.Replace(name, @"\s+", " ").Trim();
+            if (name.Length < 2 || NonFolderLines.Contains(name) || NonFolderLines.Contains(name.Replace(" ", "")) || IsNoiseLine(name)) continue;
             if (result.Any(r => r.Name == name)) continue;
             result.Add((name, count));
         }
@@ -216,7 +274,9 @@ public static class MailAnalyzer
         if (string.IsNullOrWhiteSpace(folderName)) return null;
         var hay = Haystack(page);
         string scope;
-        if (!string.IsNullOrEmpty(framePath))
+        if (!string.IsNullOrWhiteSpace(page.FolderTree))
+            scope = page.FolderTree;
+        else if (!string.IsNullOrEmpty(framePath))
         {
             var fr = page.Frames?.FirstOrDefault(f => f.Path == framePath);
             if (fr is null) return null;
@@ -278,7 +338,8 @@ public static class MailAnalyzer
         {
             sb.Append('\n').Append(Str(r, "b"));
         }
-        return new PageSnapshot(Str(r, "u"), title, sb.ToString(), B("pv"), B("pa"), ranges);
+        var folderTree = r.TryGetProperty("tree", out var tr) && tr.ValueKind == JsonValueKind.Object ? Str(tr, "x") : "";
+        return new PageSnapshot(Str(r, "u"), title, sb.ToString(), B("pv"), B("pa"), ranges, folderTree);
     }
 
     public static string Haystack(PageSnapshot p) => p.Title + "\n" + p.Text;

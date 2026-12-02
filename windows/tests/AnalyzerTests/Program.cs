@@ -3,6 +3,15 @@ using System.Security.Cryptography.X509Certificates;
 using WebmailNotifier;
 
 // 도구 모드: 브라우저 시험용으로 새로고침 스크립트 출력
+if (args.Length == 1 && args[0] == "--extract-js") { Console.Write(MailAnalyzer.ExtractJs); return 0; }
+if (args.Length == 2 && args[0] == "--list-folders")
+{
+    var snapF = MailAnalyzer.ParseScriptResult(File.ReadAllText(args[1]));
+    Console.WriteLine("TREE_LEN=" + snapF.FolderTree.Length);
+    foreach (var f in MailAnalyzer.ListFolders(snapF)) Console.WriteLine($"{f.Name}\t{f.Count}");
+    Console.WriteLine("국토부=" + MailAnalyzer.ExtractFolderCount(snapF, "1 국토부", ""));
+    return 0;
+}
 if (args.Length == 1 && args[0] == "--keepalive-js") { Console.Write(MailAnalyzer.KeepAliveJs); return 0; }
 if (args.Length == 3 && args[0] == "--reload-js") { Console.Write(MailAnalyzer.BuildReloadFrameJs(args[1], args[2])); return 0; }
 
@@ -123,6 +132,23 @@ var badgeTree = MailAnalyzer.ParseScriptResult(Kotsa("받은메일함\n33\n보�
 var bl = MailAnalyzer.ListFolders(badgeTree);
 Check("목록: 다음 줄 배지 숫자 연결", bl.Any(f => f.Name == "받은메일함" && f.Count == 33) && bl.Any(f => f.Name == "1 국토부" && f.Count == 2));
 Check("목록에서 고른 이름으로 수 읽기: '1 국토부' → 2", MailAnalyzer.ExtractFolderCount(k1, "1 국토부", "1") == 2);
+
+// 8-2c. 같은 문서에 메일 목록·상단 메뉴가 섞여 있을 때(영역 추출 실패 대비) 잡음 제거
+const string mixed = "기본메일 33\n뤼튼AI\n이해충돌 신고 URL\nTS적극행정 24\n엄성욱님\n새창쓰기\n중요 메일\n안 읽은 메일\n읽은 메일(내부)\n" +
+    "받은메일함 33\n보낸메일함\n휴지통\n내 메일함\n메일함 관리 메일함 추가\n- 1 국토부\n- 7 CSMS 심사 관련 55\n" +
+    "116.82KB\n사이버보안 이슈 발생 보고_테슬라코리아 삭제\n2026/11/12 15:\n29\n교보문고<noreply@kyobobook.com>\n처음이전12345678910다음마지막";
+var mx = MailAnalyzer.ListFolders(new PageSnapshot("u", "t", "\n" + mixed, false, false));
+Console.WriteLine("     잡음 제거 후: " + string.Join(" | ", mx.Select(f => $"{f.Name}({f.Count})")));
+Check("잡음: 크기·날짜·주소·페이지·삭제·님 제거", !mx.Any(f => f.Name.Contains("KB") || f.Name.StartsWith("2026") || f.Name.Contains("@") || f.Name.Contains("처음") || f.Name.EndsWith("삭제") || f.Name.EndsWith("님")));
+Check("잡음: 골라보기·메일함관리·새창쓰기·기본메일 제거", !mx.Any(f => f.Name.Contains("메일함 관리") || f.Name.Contains("중요 메일") || f.Name.Contains("안 읽은") || f.Name == "새창쓰기" || f.Name.StartsWith("기본메일")));
+Check("잡음: 상단 메뉴(뤼튼AI·이해충돌·TS적극행정) 제외", !mx.Any(f => f.Name.Contains("뤼튼") || f.Name.Contains("이해충돌") || f.Name.Contains("TS적극행정")));
+const string panel = "메일쓰기내게쓰기\n골라보기 중요 메일안 읽은 메일읽은 메일(내부)\n받은메일함 33\n보낸메일함 ✔수신확인\n임시(예약)보관함\n스팸메일함 28\n휴지통\n내 메일함 메일함 관리 메일함 추가\n- 1 KATRI 커넥 20\n- 1 국토부\n- 7 CSMS 심사 관련 55\n- 98 인증현황조사\n공유폴더\n사용자 검색\n메일용량 4.26GB / 5.0GB 85%";
+var pl = MailAnalyzer.ListFolders(new PageSnapshot("u", "t", "", false, false, null, panel));
+Console.WriteLine("     왼쪽 영역 목록: " + string.Join(" | ", pl.Select(f => $"{f.Name}({f.Count})")));
+Check("왼쪽 영역: 메일함만 정확히", string.Join(",", pl.Select(f => f.Name)) ==
+    "받은메일함,보낸메일함,임시(예약)보관함,스팸메일함,휴지통,1 KATRI 커넥,1 국토부,7 CSMS 심사 관련,98 인증현황조사");
+Check("왼쪽 영역: 국토부 수 읽기", MailAnalyzer.ExtractFolderCount(new PageSnapshot("u", "t", "", false, false, null, panel), "1 국토부", "") == 0);
+Check("잡음: 진짜 메일함은 유지", mx.Any(f => f.Name == "1 국토부") && mx.Any(f => f.Name == "7 CSMS 심사 관련" && f.Count == 55) && mx.Any(f => f.Name == "받은메일함" && f.Count == 33));
 
 // 8-3. 텔레그램 응답 해석·메시지 형식
 var upd = "{\"ok\":true,\"result\":[{\"update_id\":1,\"message\":{\"chat\":{\"id\":-100123,\"type\":\"group\"}}}," +
