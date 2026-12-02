@@ -150,6 +150,12 @@ Check("왼쪽 영역: 메일함만 정확히", string.Join(",", pl.Select(f => f
 Check("왼쪽 영역: 국토부 수 읽기", MailAnalyzer.ExtractFolderCount(new PageSnapshot("u", "t", "", false, false, null, panel), "1 국토부", "") == 0);
 Check("잡음: 진짜 메일함은 유지", mx.Any(f => f.Name == "1 국토부") && mx.Any(f => f.Name == "7 CSMS 심사 관련" && f.Count == 55) && mx.Any(f => f.Name == "받은메일함" && f.Count == 33));
 
+// 8-2d. 연결 오류 화면은 0통이 아니라 '확인 실패'
+var errPage = new PageSnapshot("chrome-error://chromewebdata/", "webmail.kotsa.or.kr", "\n웹페이지를 사용할 수 없음\nwebmail.kotsa.or.kr 서버 IP 주소를 찾을 수 없습니다.\nERR_NAME_NOT_RESOLVED", false, false);
+var er = MailAnalyzer.Analyze(errPage, new AppSettings { CountRegex = kInbox.Pattern, CountIndex = kInbox.Index, MissingAsZero = true });
+Check("연결 오류 화면 → 확인 실패(0통 아님)", er.Status == CheckStatus.Error && er.Count == -1, er.ToString());
+Check("정상 화면 숫자 없음 → 0통 유지", MailAnalyzer.Analyze(k2, new AppSettings { CountRegex = kInbox.Pattern, CountIndex = kInbox.Index, MissingAsZero = true }).Count == 0);
+
 // 8-3. 텔레그램 응답 해석·메시지 형식
 var upd = "{\"ok\":true,\"result\":[{\"update_id\":1,\"message\":{\"chat\":{\"id\":-100123,\"type\":\"group\"}}}," +
           "{\"update_id\":2,\"message\":{\"chat\":{\"id\":987654321,\"first_name\":\"테스트\",\"type\":\"private\"},\"text\":\"/start\"}}]}";
@@ -217,6 +223,9 @@ if (Environment.GetEnvironmentVariable("WMN_TEST_SETTINGS") == "1")
     File.Delete(Path.Combine(dir, "settings.bak.json")); File.WriteAllText(file, "{ 깨진 파일");
     var c = AppSettings.Load();
     Check("손상+백업없음: 기본값 + 안내", c.LoadProblem.Contains("기본값") && c.TelegramChatId == "");
+    File.WriteAllText(file, "{\"AppVersion\":\"0.0.1\",\"LastCount\":0,\"Folders\":[{\"Name\":\"1 국토부\",\"LastCount\":0}]}");
+    var d = AppSettings.Load();
+    Check("버전업: 메일 수 기준 초기화(오알림 방지)", d.LastCount == -1 && d.Folders[0].LastCount == -1);
 }
 
 // 9. 시간대·세션 만료

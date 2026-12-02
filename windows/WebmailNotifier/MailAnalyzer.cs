@@ -175,6 +175,11 @@ public static class MailAnalyzer
         "사용자 검색", "환경설정", "도움말", "FAQ", "웹메일", "주소록", "웹폴더", "로그아웃",
     };
 
+    /// <summary>웹메일의 메일함 화면인지(메일함 영역이 보이거나 받은/보낸 메일함 글자가 있음).</summary>
+    public static bool LooksLikeWebmail(PageSnapshot page) =>
+        !string.IsNullOrWhiteSpace(page.FolderTree) ||
+        Regex.IsMatch(Haystack(page), @"(받은|보낸)\s*(메일|편지)함", RegexOptions.None, RegexTimeout);
+
     /// <summary>메일함 목록 영역의 텍스트. 화면에서 잘라낸 영역(FolderTree)이 있으면 그것, 없으면 '보낸메일함'이 있는 프레임.</summary>
     public static string FolderScope(PageSnapshot page)
     {
@@ -382,6 +387,10 @@ public static class MailAnalyzer
 
         if (page.PwAny)
             return new CheckResult(CheckStatus.LoginRequired, -1, "로그인이 필요합니다.");
+
+        // 연결 오류 화면 등 웹메일 화면이 아니면 '0통'으로 보지 않는다(잘못된 새 메일 알림 방지)
+        if (!LooksLikeWebmail(page))
+            return new CheckResult(CheckStatus.Error, -1, "웹메일 화면을 읽지 못했습니다(연결 끊김 등).");
 
         if (string.IsNullOrWhiteSpace(s.CountRegex))
             return new CheckResult(CheckStatus.NotFound, -1,

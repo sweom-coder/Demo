@@ -22,6 +22,9 @@ public sealed class MainForm : Form
     private DateTime _lastAttempt = DateTime.MinValue;
     private DateTime _lastKeepAlive = DateTime.MinValue;
     private bool _keepAlivePaused;
+    private bool _topNavFailed;          // 최상위 페이지가 연결 오류로 안 열린 상태
+    private DateTime _lastRecover = DateTime.MinValue;
+    private int _errorStreak;
     private Icon? _trayIcon;
 
     public MainForm(bool startHidden)
@@ -78,7 +81,13 @@ public sealed class MainForm : Form
         FormClosing += OnFormClosing;
         Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) =>
         {
-            if (e.Mode == Microsoft.Win32.PowerModes.Resume) _lastAttempt = DateTime.MinValue;
+            if (e.Mode != Microsoft.Win32.PowerModes.Resume) return;
+            _lastAttempt = DateTime.Now - TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)) + TimeSpan.FromSeconds(30);
+            _lastRecover = DateTime.MinValue; // 깨어나면 30초 안에 연결 상태 확인
+        };
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += (_, e) =>
+        {
+            if (e.IsAvailable && IsHandleCreated) BeginInvoke(() => { _lastRecover = DateTime.MinValue; TryRecover(); });
         };
         UpdateStatus();
     }
@@ -111,7 +120,13 @@ public sealed class MainForm : Form
         var core = _web.CoreWebView2;
         WebViewSetup.ApplySettings(core);
         core.NavigationStarting += OnNavigationStarting;
-        core.NavigationCompleted += async (_, _) => await DetectLoginAsync();
+        core.NavigationCompleted += async (_, e) =>
+        {
+            // 최상위 페이지가 네트워크 오류로 열리지 않았는지 기록(취소·about:blank 는 제외)
+            if (!core.Source.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
+                _topNavFailed = !e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled;
+            await DetectLoginAsync();
+        };
         core.NewWindowRequested += OnNewWindowRequested;
         core.DocumentTitleChanged += (_, _) => Text = $"{core.DocumentTitle} - 업무메일 알리미 v{AppSettings.CurrentVersion}";
 
@@ -204,8 +219,28 @@ public sealed class MainForm : Form
 
     // ───────────────────────── 새 메일 확인 ─────────────────────────
 
+    /// <summary>연결 오류 화면이면 네트워크가 살아난 뒤 웹메일 주소로 다시 접속(1분 간격).</summary>
+    private async void TryRecover()
+    {
+        var core = _web.CoreWebView2;
+        if (!_topNavFailed || core is null || _loggingOut) return;
+        if (DateTime.Now - _lastRecover < TimeSpan.FromMinutes(1)) return;
+        if (!System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable()) return;
+        _lastRecover = DateTime.Now;
+        try
+        {
+            // 안전장치: 지금 화면이 웹메일이면(다운로드 등으로 잘못 표시된 경우) 다시 접속하지 않음
+            var page = MailAnalyzer.ParseScriptResult(await core.ExecuteScriptAsync(MailAnalyzer.ExtractJs));
+            if (MailAnalyzer.LooksLikeWebmail(page)) { _topNavFailed = false; return; }
+        }
+        catch { /* 오류 화면이면 스크립트가 실패할 수 있음 → 다시 접속 */ }
+        _status.Text = "웹메일에 다시 연결하는 중…";
+        core.Navigate(_s.HomeUrl);
+    }
+
     private void OnTimer()
     {
+        TryRecover();
         if (_checking || _loggingOut) return;
         var now = DateTime.Now;
         if (_s.SessionExpired(now))
@@ -270,6 +305,8 @@ public sealed class MainForm : Form
                 if (reloaded == "true")
                     await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(_s.RenderWaitSec, 1, 30)));
             }
+            if (_topNavFailed)
+                throw new InvalidOperationException("웹메일에 연결하지 못했습니다(인터넷 연결 확인). 자동으로 다시 접속합니다.");
             page = MailAnalyzer.ParseScriptResult(await core.ExecuteScriptAsync(MailAnalyzer.ExtractJs));
             TryAutoSetup(page);
             r = MailAnalyzer.Analyze(page, _s);
@@ -281,6 +318,28 @@ public sealed class MainForm : Form
 
         _s.LastCheckAt = DateTime.Now;
         _s.LastStatus = r.Message;
+
+        // 연결 끊김: 3번 연속 실패하면 한 번 알리고, 다시 연결되면 알림
+        if (r.Status == CheckStatus.Error)
+        {
+            _errorStreak++;
+            if (_errorStreak >= 3 && !_s.DisconnectNotified && !manual)
+            {
+                Notify("웹메일 연결 끊김", "웹메일에 연결하지 못하고 있습니다. 인터넷 연결을 확인해 주세요.", ToolTipIcon.Warning);
+                SendPhone("⚠️ 업무메일 알리미: 웹메일 연결이 끊겼습니다.\n그동안 새 메일 알림이 오지 않습니다. PC의 인터넷 연결을 확인해 주세요.", isStatus: true);
+                _s.DisconnectNotified = true;
+            }
+        }
+        else
+        {
+            _errorStreak = 0;
+            if (_s.DisconnectNotified)
+            {
+                _s.DisconnectNotified = false;
+                SendPhone("✅ 업무메일 알리미: 웹메일에 다시 연결됐습니다.", isStatus: true);
+            }
+        }
+
         switch (r.Status)
         {
             case CheckStatus.Ok:

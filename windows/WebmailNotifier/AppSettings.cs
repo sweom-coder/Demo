@@ -48,6 +48,8 @@ public sealed class AppSettings
     public string TelegramChatId { get; set; } = "";
     public bool TelegramStatusAlerts { get; set; } = true;
     public string LastPhoneError { get; set; } = "";
+    /// <summary>연결 끊김 알림을 이미 보냈는지(다시 연결되면 해제).</summary>
+    public bool DisconnectNotified { get; set; }
 
     // ── 상태 ──
     public DateTime? LoginAt { get; set; }
@@ -103,6 +105,9 @@ public sealed class AppSettings
                 }
                 catch { /* 백업 실패는 무시 */ }
                 s.AppVersion = CurrentVersion;
+                // 버전업 직후 첫 확인은 알림 없이 기준만 다시 잡는다(이전 버전의 잘못 기록된 수로 인한 오알림 방지)
+                s.LastCount = -1;
+                foreach (var f in s.Folders) f.LastCount = -1;
                 s.Save();
             }
             return s;
