@@ -8,12 +8,14 @@ public sealed class SettingsForm : Form
     private readonly TextBox _home = new() { Width = 420 };
     private readonly TextBox _regex = new() { Width = 330 };
     private readonly NumericUpDown _index = Num(0, 50);
-    private readonly TextBox _folders = new() { Width = 420, PlaceholderText = "예: 국토부, CSMS 심사 관련 (쉼표로 구분)" };
+    private readonly TextBox _folders = new() { Width = 420, PlaceholderText = "상단 [알림 받을 메일함]에서 체크로 고르는 것을 권장" };
     private readonly TextBox _loginKw = new() { Width = 200, PlaceholderText = "예: login (선택)" };
     private readonly NumericUpDown _interval = Num(2, 120);
     private readonly NumericUpDown _start = Num(0, 24);
     private readonly NumericUpDown _end = Num(0, 24);
     private readonly NumericUpDown _maxSession = Num(0, 24);
+    private readonly CheckBox _keepAlive = new() { Text = "PC를 쓰는 동안 웹메일 로그인 유지", AutoSize = true };
+    private readonly NumericUpDown _keepIdle = Num(1, 60);
     private readonly NumericUpDown _wait = Num(1, 30);
     private readonly CheckBox _missingZero = new() { Text = "화면에 숫자가 없으면 안읽은 메일 0통으로 봄", AutoSize = true };
     private readonly CheckBox _enabled = new() { Text = "새 메일 자동 확인 사용", AutoSize = true };
@@ -77,6 +79,8 @@ public sealed class SettingsForm : Form
 
         Full(Section("보안"));
         Row("최대 로그인 유지", Inline(_maxSession, Hint("시간 후 자동 로그아웃 (0 = 웹메일 정책에 맡김)")));
+        Full(_keepAlive);
+        Row("PC 미사용 기준", Inline(_keepIdle, Hint("분 동안 키보드·마우스 입력이 없으면(화면 잠금 포함) 유지를 멈춤")));
         var logout = new Button { Text = "지금 로그아웃", AutoSize = true };
         logout.Click += (_, _) => { onLogout(); DialogResult = DialogResult.Cancel; Close(); };
         Full(logout);
@@ -170,6 +174,8 @@ public sealed class SettingsForm : Form
         _start.Value = Math.Clamp(_s.ActiveStartHour, 0, 24);
         _end.Value = Math.Clamp(_s.ActiveEndHour, 0, 24);
         _maxSession.Value = Math.Clamp(_s.MaxSessionHours, 0, 24);
+        _keepAlive.Checked = _s.KeepAliveEnabled;
+        _keepIdle.Value = Math.Clamp(_s.KeepAliveIdleLimitMin, 1, 60);
         _wait.Value = Math.Clamp(_s.RenderWaitSec, 1, 30);
         _missingZero.Checked = _s.MissingAsZero;
         _enabled.Checked = _s.Enabled;
@@ -212,6 +218,8 @@ public sealed class SettingsForm : Form
         _s.ActiveStartHour = (int)_start.Value;
         _s.ActiveEndHour = (int)_end.Value;
         _s.MaxSessionHours = (int)_maxSession.Value;
+        _s.KeepAliveEnabled = _keepAlive.Checked;
+        _s.KeepAliveIdleLimitMin = (int)_keepIdle.Value;
         _s.RenderWaitSec = (int)_wait.Value;
         _s.MissingAsZero = _missingZero.Checked;
         _s.Enabled = _enabled.Checked;

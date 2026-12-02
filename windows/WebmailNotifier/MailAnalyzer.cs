@@ -120,6 +120,77 @@ public static class MailAnalyzer
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>
+    /// 웹메일 화면에 '사용 중' 신호(마우스 이동·Shift 키)를 보낸다. 같은 출처 프레임 전부에 보낸다.
+    /// 웹메일의 유휴 타이머(입력이 없으면 로그아웃)를 초기화하기 위한 것. 클릭·입력은 하지 않는다.
+    /// </summary>
+    public const string KeepAliveJs = """
+        (function(){
+          var n = 0;
+          function poke(w, d){
+            try {
+              var doc = w.document;
+              doc.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: 2, clientY: 2 }));
+              doc.dispatchEvent(new w.KeyboardEvent('keydown', { bubbles: true, key: 'Shift', code: 'ShiftLeft' }));
+              doc.dispatchEvent(new w.KeyboardEvent('keyup', { bubbles: true, key: 'Shift', code: 'ShiftLeft' }));
+              w.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true }));
+              n++;
+              if (d < 4) for (var j = 0; j < w.frames.length; j++) poke(w.frames[j], d + 1);
+            } catch (e) { }
+          }
+          poke(window, 0);
+          return n;
+        })()
+        """;
+
+    private static readonly HashSet<string> NonFolderLines = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "메일쓰기", "내게쓰기", "메일쓰기 내게쓰기", "골라보기", "골라보 기", "골라보", "수신확인", "✔수신확인", "내 메일함", "공유폴더",
+        "사용자 검색", "환경설정", "도움말", "FAQ", "웹메일", "주소록", "웹폴더", "로그아웃",
+    };
+
+    /// <summary>
+    /// 메일함 목록 프레임(‘보낸메일함’이 있는 프레임)에서 메일함 이름과 안읽은 수를 뽑는다.
+    /// "- 1 국토부", "받은메일함 33", 숫자가 다음 줄에 따로 있는 배지 형태를 모두 처리.
+    /// </summary>
+    public static List<(string Name, int Count)> ListFolders(PageSnapshot page)
+    {
+        var hay = Haystack(page);
+        var tree = page.Frames?.FirstOrDefault(f =>
+            Regex.IsMatch(hay[f.Start..Math.Min(f.End, hay.Length)], @"보낸\s*(메일|편지)함", RegexOptions.None, RegexTimeout));
+        var text = tree is null ? page.Text : hay[tree.Start..Math.Min(tree.End, hay.Length)];
+
+        var result = new List<(string Name, int Count)>();
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.Trim().TrimStart('-', '·', '•', '▶', '▷', '+', '└', '├', ' ', '\t');
+            if (line.Length == 0) continue;
+            // 숫자만 있는 줄 = 바로 앞 메일함의 배지
+            if (Regex.IsMatch(line, @"^\(?\d{1,5}\)?$"))
+            {
+                if (result.Count > 0 && result[^1].Count == 0)
+                    result[^1] = (result[^1].Name, int.Parse(line.Trim('(', ')')));
+                continue;
+            }
+            if (line.Length > 30 || line.Contains('|') || line.Contains("GB") || line.Contains('%') ||
+                line.Contains("Copyright", StringComparison.OrdinalIgnoreCase)) continue;
+
+            int count = 0;
+            var m = Regex.Match(line, @"^(.*?\S)\s*\(?(\d{1,5})\)?$");
+            var name = line;
+            if (m.Success && !Regex.IsMatch(m.Groups[1].Value, @"^\d+$"))
+            {
+                name = m.Groups[1].Value.Trim();
+                count = int.Parse(m.Groups[2].Value);
+            }
+            name = Regex.Replace(name, @"\s+", " ");
+            if (name.Length < 2 || NonFolderLines.Contains(name) || NonFolderLines.Contains(name.Replace(" ", ""))) continue;
+            if (result.Any(r => r.Name == name)) continue;
+            result.Add((name, count));
+        }
+        return result;
+    }
+
+    /// <summary>
     /// 키워드(메일함 이름) 뒤의 안읽은 메일 수 패턴.
     /// ① 같은 줄에서 최대 10자 안에 나오는 숫자(뒤에 숫자·/·.·: 가 붙으면 제외 — "33/1077통", 날짜 방지)
     /// ② 바로 다음 줄에 숫자만 단독으로 있는 경우(배지 형태).

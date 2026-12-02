@@ -20,6 +20,8 @@ public sealed class MainForm : Form
     private CoreWebView2Environment? _env;
     private bool _initStarted, _checking, _exiting, _readyToClose, _loggingOut, _prevPwVisible, _trayTipShown;
     private DateTime _lastAttempt = DateTime.MinValue;
+    private DateTime _lastKeepAlive = DateTime.MinValue;
+    private bool _keepAlivePaused;
     private Icon? _trayIcon;
 
     public MainForm(bool startHidden)
@@ -32,6 +34,7 @@ public sealed class MainForm : Form
 
         var bar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
         bar.Items.Add(Btn("지금 확인", () => _ = RunCheckAsync(manual: true)));
+        bar.Items.Add(Btn("알림 받을 메일함", () => _ = PickFoldersAsync()));
         bar.Items.Add(Btn("알림 기준 찾기", () => _ = FindCriteriaAsync()));
         bar.Items.Add(Btn("설정", OpenSettings));
 
@@ -206,6 +209,27 @@ public sealed class MainForm : Form
         }
         if (now - _lastAttempt >= TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)))
             _ = RunCheckAsync(manual: false);
+        KeepAlive(now);
+    }
+
+    /// <summary>
+    /// PC를 쓰는 동안에만 3분마다 웹메일에 '사용 중' 신호를 보내 유휴 로그아웃을 막는다.
+    /// PC 입력이 설정 시간 이상 없거나 화면이 잠기면 멈춰서, 자리를 비운 PC는 웹메일 규칙대로 로그아웃되게 둔다.
+    /// </summary>
+    private async void KeepAlive(DateTime now)
+    {
+        var core = _web.CoreWebView2;
+        if (!_s.KeepAliveEnabled || core is null || _loggingOut || _s.LoginAt is null) return;
+        bool idle = UserIdle.Get() >= TimeSpan.FromMinutes(Math.Max(1, _s.KeepAliveIdleLimitMin));
+        if (idle != _keepAlivePaused)
+        {
+            _keepAlivePaused = idle;
+            UpdateStatus();
+        }
+        if (idle || now - _lastKeepAlive < TimeSpan.FromMinutes(3)) return;
+        _lastKeepAlive = now;
+        try { await core.ExecuteScriptAsync(MailAnalyzer.KeepAliveJs); }
+        catch { /* 페이지 전환 중이면 다음에 */ }
     }
 
     /// <summary>창을 사용자가 보고 있지 않은지(트레이·최소화·다른 창 사용 중).</summary>
@@ -301,7 +325,7 @@ public sealed class MainForm : Form
         var parts = new List<string>();
         var folderHits = new List<string>();
         int total = 0;
-        if (_s.LastCount >= 0 && r.Count > _s.LastCount)
+        if (_s.InboxAlerts && _s.LastCount >= 0 && r.Count > _s.LastCount)
         {
             parts.Add($"받은메일함 +{r.Count - _s.LastCount}");
             total += r.Count - _s.LastCount;
@@ -463,6 +487,54 @@ public sealed class MainForm : Form
         await RunCheckAsync(manual: true);
     }
 
+    // ───────────────────────── 알림 받을 메일함 ─────────────────────────
+
+    private async Task PickFoldersAsync()
+    {
+        if (_web.CoreWebView2 is null) return;
+        List<(string Name, int Count)> folders;
+        try
+        {
+            var page = MailAnalyzer.ParseScriptResult(await _web.CoreWebView2.ExecuteScriptAsync(MailAnalyzer.ExtractJs));
+            folders = MailAnalyzer.ListFolders(page);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "메일함 목록을 읽지 못했습니다: " + ex.Message, Text);
+            return;
+        }
+        if (folders.Count == 0)
+        {
+            MessageBox.Show(this, "메일함 목록을 찾지 못했습니다. 웹메일에 로그인해 왼쪽에 메일함 목록이 보이는 상태에서 다시 눌러 주세요.",
+                "알림 받을 메일함", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var inboxName = folders.Select(f => f.Name).FirstOrDefault(n => n.StartsWith("받은메일함") || n.StartsWith("받은편지함"));
+        var selected = new HashSet<string>(_s.Folders.Select(f => f.Name));
+        // 예전 버전에서 '국토부'처럼 번호 없이 적은 이름도 목록의 '1 국토부'에 체크되도록
+        foreach (var f in folders)
+            if (_s.Folders.Any(w => w.Name.Replace(" ", "") == f.Name.Replace(" ", "") ||
+                                    f.Name.Replace(" ", "").EndsWith(w.Name.Replace(" ", ""))))
+                selected.Add(f.Name);
+        if (inboxName is not null && _s.InboxAlerts) selected.Add(inboxName);
+
+        var picked = Dialogs.PickFolders(this, folders, selected);
+        if (picked is null) return;
+
+        _s.InboxAlerts = inboxName is not null && picked.Contains(inboxName);
+        var counts = folders.ToDictionary(f => f.Name, f => f.Count);
+        _s.Folders = picked.Where(n => n != inboxName)
+            .Select(n => new FolderWatch { Name = n, LastCount = counts.TryGetValue(n, out var c) ? c : -1 })
+            .ToList();
+        _s.Save();
+        UpdateStatus();
+        var summary = (_s.InboxAlerts ? "받은메일함" : "") +
+                      (_s.Folders.Count > 0 ? (_s.InboxAlerts ? ", " : "") + string.Join(", ", _s.Folders.Select(f => f.Name)) : "");
+        MessageBox.Show(this, summary.Length > 0 ? $"다음 메일함에 새 메일이 오면 알립니다:\n{summary}" : "알림 받을 메일함이 없습니다.",
+            "알림 받을 메일함", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
     // ───────────────────────── 설정 ─────────────────────────
 
     private void OpenSettings()
@@ -573,6 +645,9 @@ public sealed class MainForm : Form
         if (_s.LoginAt is { } l && _s.MaxSessionHours > 0)
             parts.Add($"자동 로그아웃 {l.AddHours(_s.MaxSessionHours):MM-dd HH:mm}");
         if (string.IsNullOrWhiteSpace(_s.CountRegex)) parts.Add("알림 기준 미설정 → 받은편지함에서 [알림 기준 찾기]");
+        if (_s.KeepAliveEnabled && _s.LoginAt is not null)
+            parts.Add(_keepAlivePaused ? "로그인 유지 멈춤(PC 미사용)" : "로그인 유지 중");
+        if (_s.Folders.Count > 0) parts.Add("알림 메일함: " + (_s.InboxAlerts ? "받은메일함, " : "") + string.Join(", ", _s.Folders.Select(f => f.Name)));
         if (_s.TelegramEnabled) parts.Add(_s.LastPhoneError.Length == 0 ? "휴대폰 알림 켜짐" : "휴대폰 알림 실패: " + _s.LastPhoneError);
         _status.Text = string.Join("   |   ", parts);
     }

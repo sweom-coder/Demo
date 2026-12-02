@@ -3,6 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 using WebmailNotifier;
 
 // 도구 모드: 브라우저 시험용으로 새로고침 스크립트 출력
+if (args.Length == 1 && args[0] == "--keepalive-js") { Console.Write(MailAnalyzer.KeepAliveJs); return 0; }
 if (args.Length == 3 && args[0] == "--reload-js") { Console.Write(MailAnalyzer.BuildReloadFrameJs(args[1], args[2])); return 0; }
 
 int fail = 0, pass = 0;
@@ -109,6 +110,19 @@ Check("공단: 받은메일함 34", MailAnalyzer.Analyze(k1, new AppSettings { C
 var k2 = MailAnalyzer.ParseScriptResult(Kotsa(tree0.Replace("받은메일함 33", "받은메일함"), list0));
 Check("공단: 받은메일함 0통(숫자 숨김) → 다음 줄 '보낸메일함' 안 잡음",
     MailAnalyzer.Analyze(k2, new AppSettings { CountRegex = kInbox.Pattern, CountIndex = kInbox.Index, MissingAsZero = true }).Count == 0);
+
+// 8-2b. 메일함 목록 읽기 (알림 받을 메일함 선택 창)
+var flist = MailAnalyzer.ListFolders(k0);
+Console.WriteLine("     메일함 목록: " + string.Join(" | ", flist.Select(f => $"{f.Name}({f.Count})")));
+Check("목록: 받은메일함 33", flist.Any(f => f.Name == "받은메일함" && f.Count == 33));
+Check("목록: 1 국토부 0", flist.Any(f => f.Name == "1 국토부" && f.Count == 0));
+Check("목록: 7 CSMS 심사 관련 55", flist.Any(f => f.Name == "7 CSMS 심사 관련" && f.Count == 55));
+Check("목록: 메일쓰기·수신확인·내 메일함 제외", !flist.Any(f => f.Name.Contains("메일쓰기") || f.Name.Contains("수신확인") || f.Name == "내 메일함"));
+Check("목록: 메일 제목(목록 프레임) 미포함", !flist.Any(f => f.Name.Contains("협의 요청")));
+var badgeTree = MailAnalyzer.ParseScriptResult(Kotsa("받은메일함\n33\n보낸메일함\n- 1 국토부\n(2)\n- 2 KAIA KADIF", list0));
+var bl = MailAnalyzer.ListFolders(badgeTree);
+Check("목록: 다음 줄 배지 숫자 연결", bl.Any(f => f.Name == "받은메일함" && f.Count == 33) && bl.Any(f => f.Name == "1 국토부" && f.Count == 2));
+Check("목록에서 고른 이름으로 수 읽기: '1 국토부' → 2", MailAnalyzer.ExtractFolderCount(k1, "1 국토부", "1") == 2);
 
 // 8-3. 텔레그램 응답 해석·메시지 형식
 var upd = "{\"ok\":true,\"result\":[{\"update_id\":1,\"message\":{\"chat\":{\"id\":-100123,\"type\":\"group\"}}}," +

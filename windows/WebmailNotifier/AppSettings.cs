@@ -29,6 +29,12 @@ public sealed class AppSettings
     public bool MissingAsZero { get; set; } = true;
     public bool Enabled { get; set; } = true;
     public bool CloseToTray { get; set; } = true;
+    /// <summary>받은메일함 새 메일 알림(메일함 선택 창에서 받은메일함 체크 해제 시 끔).</summary>
+    public bool InboxAlerts { get; set; } = true;
+    /// <summary>PC를 쓰는 동안(입력이 있는 동안) 웹메일 로그인 유지.</summary>
+    public bool KeepAliveEnabled { get; set; } = true;
+    /// <summary>PC 입력이 이 시간(분) 이상 없으면 로그인 유지를 멈춤(자리 비움·화면 잠금).</summary>
+    public int KeepAliveIdleLimitMin { get; set; } = 10;
 
     // ── 휴대폰 알림 (텔레그램) ──
     public bool TelegramEnabled { get; set; }
