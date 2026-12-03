@@ -87,7 +87,11 @@ object Diagnose {
             line("    줄 ${i + 1}: ${r.optString("at")} · 칸 ${r.optInt("n")}개 · " + (if (r.optBoolean("u")) "안읽음" else "읽음"))
             val cells = r.optJSONArray("c").strings()
             line("      " + (if (cells.isEmpty()) r.optString("t") else cells.joinToString(" ¦ ")))
+            r.optString("leaf").takeIf { it.isNotEmpty() }?.let { line("      날짜·크기가 든 곳: $it") }
         }
+        d.optJSONArray("shape").strings().let { if (it.isNotEmpty()) { line("  첫 줄의 모양"); it.forEach { s -> line("    $s") } } }
+        d.optJSONArray("kinds").strings().let { if (it.isNotEmpty()) { line("  줄의 종류(읽음·안읽음 표시 단서)"); it.forEach { s -> line("    $s") } } }
+        if (d.has("shapeErr")) line("  줄 모양 읽기 오류: ${d.optString("shapeErr")}")
         val near = d.optJSONArray("near")
         if (near != null && near.length() > 0) {
             line("  크기·날짜가 적힌 곳 주변(줄을 못 찾았을 때)")

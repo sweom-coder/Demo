@@ -57,10 +57,20 @@ object MailList {
         return list
     }
 
-    /** 칸 목록(없으면 줄바꿈·탭으로 나눈 글자)에서 날짜 바로 앞 칸을 제목, 그 앞 칸을 보낸 사람으로 본다. */
+    /**
+     * 칸 목록(없으면 줄바꿈·탭으로 나눈 글자)에서 날짜 앞의 두 칸을 보낸 사람·제목으로 본다.
+     * 줄마다 제목 바로 뒤에 '삭제' 버튼이 붙는 화면에서는 그 버튼 앞 칸을 제목으로 삼는다(보낸 사람·제목의 순서가 달라도 맞게).
+     */
     fun parseRow(text: String, cells: List<String>, unread: Boolean): MailRow? {
-        val parts = (if (cells.size >= 3) cells else text.split('\t', '\n'))
-            .map { clean(it) }.filter { it.isNotEmpty() && it != "삭제" }   // 따로 떨어진 '삭제' 버튼 글자 제외
+        val marked = mutableListOf<Pair<String, Boolean>>()   // 글자, 바로 뒤에 '삭제' 버튼이 있었는지
+        for (raw in if (cells.size >= 3) cells else text.split('\t', '\n')) {
+            val r = raw.replace(wsRe, " ").trim()
+            if (r.isEmpty()) continue
+            if (r == "삭제") { if (marked.isNotEmpty()) marked[marked.lastIndex] = marked.last().first to true; continue }
+            val c = clean(r)
+            if (c.isNotEmpty()) marked.add(c to (c != r))
+        }
+        val parts = marked.map { it.first }
         // 날짜 칸: 칸 전체가 날짜·시각인 것을 먼저, 없으면 칸 안에 '연-월-일 시:분'이 들어 있는 것
         var di = parts.indexOfFirst { dateCellRe.matches(it) }
         val date: String
@@ -72,8 +82,12 @@ object MailList {
         }
         fun meaningful(p: String) = p.length > 1 && !dateCellRe.matches(p) && !dateInRe.containsMatchIn(p) && !sizeRe.matches(p)   // ☆·아이콘 칸 제외
 
-        val before = parts.take(di).filter { meaningful(it) }
-        if (before.size >= 2) return MailRow(before[before.size - 2], before[before.size - 1], date, unread)
+        val before = marked.take(di).filter { meaningful(it.first) }
+        if (before.size >= 2) {
+            val hi = before.indexOfLast { it.second }
+            if (hi >= 0) return MailRow(before[if (hi > 0) hi - 1 else 1].first, before[hi].first, date, unread)
+            return MailRow(before[before.size - 2].first, before[before.size - 1].first, date, unread)
+        }
 
         val rest = parts.filter { meaningful(it) }
         if (rest.isEmpty()) return null
@@ -83,8 +97,10 @@ object MailList {
         return MailRow(sender, rest[si], date, unread)
     }
 
+    private val wsRe = Regex("""\s+""")
+
     private fun clean(s: String): String =
-        s.replace(Regex("""\s+"""), " ").trim().replace(Regex("""\s*삭제$"""), "").trim()
+        s.replace(wsRe, " ").trim().replace(Regex("""\s*삭제$"""), "").trim()
 
     /** 이번에 새로 들어온 메일 줄. 처음 보는 줄 중 안읽음 표시가 있는 것을 우선하고, 늘어난 수만큼만(최대 5). */
     fun findNew(rows: List<MailRow>, seenKeys: Set<String>, increase: Int): List<MailRow> {

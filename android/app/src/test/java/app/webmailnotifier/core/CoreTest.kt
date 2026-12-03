@@ -212,6 +212,15 @@ class CoreTest {
         assertEquals("보안점검 결과 회신", t5.subject)
         val t6 = MailList.parseRow("", listOf("☆", "홍길동", "검토 요청", "삭제", "09:35", "12.3KB"), true)!!
         assertEquals("검토 요청", t6.subject)
+        // 실제 화면(table#mailList_b): 보낸 사람·제목이 한 칸에 위아래로, 날짜·크기가 다른 한 칸에
+        val t7 = MailList.parseRow("", listOf("홍길동", "'26년 자동차 사이버보안 회의 (12/10 수)", "삭제", "2026/12/03 06:03", "50.56KB"), true)!!
+        assertEquals("홍길동", t7.sender); assertEquals("'26년 자동차 사이버보안 회의 (12/10 수)", t7.subject); assertEquals("2026/12/03 06:03", t7.date)
+        // 제목이 먼저 나오는 화면: '삭제' 버튼 앞 칸이 제목
+        val t8 = MailList.parseRow("", listOf("[국토부] 11/23~11/26 출장 결과 보고", "삭제", "김정기", "2026/12/02 18:08", "243.44KB"), false)!!
+        assertEquals("김정기", t8.sender); assertEquals("[국토부] 11/23~11/26 출장 결과 보고", t8.subject)
+        // 제목 뒤에 다른 표시가 더 있어도 '삭제' 버튼 앞 칸이 제목
+        val t9 = MailList.parseRow("", listOf("이영희", "의견조회 회신 삭제", "첨부", "2026/12/02 17:43 599.81KB"), false)!!
+        assertEquals("이영희", t9.sender); assertEquals("의견조회 회신", t9.subject); assertEquals("2026/12/02 17:43", t9.date)
 
         val today = MailRow("홍길동<hong@molit.go.kr>", "고시 개정 검토", "09:35", true)
         val nextDay = MailRow("홍길동<hong@molit.go.kr>", "고시 개정 검토", "2026/12/02 09:35", false)

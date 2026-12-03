@@ -23,6 +23,22 @@ const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringi
   const hidden = await cellsOf('div-hidden.html');
   check('read_rows: 숨은 글자 제외', hidden.length === 2 && !hidden.join().includes('숨김'), hidden);
 
+  // ── 실제 화면 구조(읽기 진단으로 확인): table#mailList_b > tr.list_hover > td.td_cont1(보낸 사람·제목) + td.td_cont2(날짜·크기) ──
+  eq('read_rows: 날짜·크기 칸(td)이 아니라 그 줄(tr)을 읽음', await cellsOf('crd.html'),
+    ["U 홍길동 | '26년 자동차 사이버보안 회의 (12/10 수) | 삭제 | 2026/12/03 06:03 | 50.56KB",
+     'R 김정기 | [국토부] 11/23~11/26 출장 결과 보고 | 삭제 | 2026/12/02 18:08 | 243.44KB',
+     'R 이영희 | [회신]의견조회 회신 | 삭제 | 2026/12/02 17:43 | 599.81KB']);
+  eq('read_rows: 메일이 한 통뿐이어도 그 줄만', await cellsOf('crd-one.html'), ['R 홍길동 | 고시 개정(안) 검토 요청 | 삭제 | 2026/12/01 09:12 | 1.2MB']);
+  eq('read_rows: 날짜·크기만 든 묶음(div)에서 줄로 올라감', await cellsOf('div-meta.html'),
+    ['R 홍길동 | 첫 번째 제목 | 12/02 18:08 | 12KB', 'R 김정기 | 두 번째 제목 | 12/01 09:00 | 3.5MB']);
+  await open('crd.html');
+  eq('open_mail: 실제 구조에서 제목 누름', [await p.evaluate(call('open_mail', '김정기', '[국토부] 11/23~11/26 출장 결과 보고', '2026/12/02 18:08')), await log()], ['ok', ['mail2']]);
+  eq('open_mail: 굵은 제목(안읽음)도 제목만 누름', [await p.evaluate(call('open_mail', '홍길동', "'26년 자동차 사이버보안 회의 (12/10 수)", '2026/12/03 06:03')), await log()], ['ok', ['mail1']]);
+  eq('open_folder: 실제 구조의 메일함 목록', [await p.evaluate(call('open_folder', '국토부')), await log()], ['ok', ['molit']]);
+  eq('open_inbox: 실제 구조', [await p.evaluate(call('open_inbox')), await log()], ['ok', ['inbox']]);
+  const crdTree = (await p.evaluate(read('extract'))).tree;
+  check('extract: 실제 구조에서 메일함 목록만', crdTree && crdTree.x.includes('국토부') && !crdTree.x.includes('김정기'), crdTree);
+
   // ── 메일함 열기 ──
   await open('actions.html');
   const tree = (await p.evaluate(read('extract'))).tree;
@@ -94,6 +110,11 @@ const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringi
   await open('loose.html'); await p.waitForTimeout(200);
   const dg2 = await p.evaluate(call('diagnose', ''));
   check('diagnose: 크기 칸이 없는 화면은 날짜 칸 방식과 주변 모양을 알려 줌', dg2.strict === 0 && dg2.loose === 2 && dg2.near.length > 0 && dg2.editing === '', dg2);
+  await open('crd.html');
+  const dg3 = await p.evaluate(call('diagnose', '국토부')), d3 = JSON.stringify(dg3);
+  check('diagnose: 실제 구조에서 줄(tr)과 날짜·크기 칸을 알려 줌', dg3.strict === 3 && dg3.rows[0].n === 5 && /tr\.list_hover/.test(dg3.rows[0].at) && /td\.td_cont2/.test(dg3.rows[0].leaf), dg3.rows);
+  check('diagnose: 줄 모양·줄 종류(안읽음 단서)', dg3.shape.some(l => l.includes('td.td_cont1')) && dg3.shape.some(l => l.includes('[ico_star_off.gif]')) && dg3.kinds.length === 3 && dg3.kinds[0].startsWith('1줄: tr.list_hover.unread'), [dg3.shape, dg3.kinds]);
+  check('diagnose: 실제 구조에서도 보낸 사람·제목·주소는 남지 않음', !/홍길동|김정기|이영희|hong|molit|사이버보안|출장|의견조회/.test(d3), d3.substring(0, 900));
 
   // ── 로그인 정보: 채우기는 칸만, 버튼은 누르지 않는다 ──
   await open('login.html');

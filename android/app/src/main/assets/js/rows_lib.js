@@ -48,22 +48,43 @@ function wnClick(el){
   el.click();
 }
 
-// 한 줄에서 칸별 글자를 뽑는다.
-function wnCells(e, doc){
-  var cells = [];
-  var tds = e.querySelectorAll('td,th,[role=cell],[role=gridcell]');
-  if (tds.length >= 3) {
-    for (var k = 0; k < tds.length; k++) { var x = (tds[k].innerText || '').trim(); if (x) cells.push(x); }
-  } else {
-    for (var k2 = 0; k2 < e.children.length; k2++) { var ch = e.children[k2]; if (!wnShown(ch)) continue; var y = (ch.innerText || '').trim(); if (y) cells.push(y); }
-    if (cells.length < 4) {
-      cells = [];
-      var tw = doc.createTreeWalker(e, 4, null), tn;
-      while ((tn = tw.nextNode()) && cells.length < 30) {
-        var tx = (tn.nodeValue || '').trim(), pe = tn.parentElement;
-        if (tx && pe && wnShown(pe)) cells.push(tx);
-      }
+// 한 줄에서 칸별 글자를 뽑는다. 칸 하나(td)에 보낸 사람·제목이 위아래로 함께 들어 있는 화면이 있으므로
+// (table#mailList_b 의 td.td_cont1 처럼) 칸 수와 상관없이 '글자를 직접 담은 가장 바깥 요소' 단위로 나눈다.
+// 글자와 꾸밈 요소가 섞인 요소("<b>[긴급]</b> 제목")는 한 칸으로 두고, 그 안의 줄바꿈·탭에서만 나눈다.
+function wnSegs(el, out, depth){
+  if (out.length >= 30) return;
+  var tag = el.tagName;
+  if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'SELECT' || tag === 'OPTION' || tag === 'NOSCRIPT' || !wnShown(el)) return;
+  var kids = [], mixed = false;
+  for (var n = el.firstChild; n; n = n.nextSibling) {
+    if (n.nodeType === 3) { if ((n.nodeValue || '').trim()) mixed = true; }
+    else if (n.nodeType === 1 && (n.textContent || '').trim()) kids.push(n);
+  }
+  // 한 줄짜리 링크(제목 링크 안에 강조 글자가 여러 조각으로 들어 있는 경우)는 나누지 않는다
+  // (줄 전체를 감싼 링크는 예외: 안에 날짜 칸이나 크기 칸이 따로 있으면 나눈다)
+  var oneLink = false;
+  if (tag === 'A' && kids.length > 0 && !/[\n\t]/.test((el.innerText || '').trim())) {
+    oneLink = true;
+    var inl = el.getElementsByTagName('*');
+    for (var q = 0; q < inl.length && q < 40; q++) {
+      var qt = (inl[q].textContent || '').trim();
+      if (wnIsDateCell(qt) || /^\d+(\.\d+)?\s?(bytes?|[KMG](B|bytes?)?|B)$/i.test(qt)) { oneLink = false; break; }
     }
+  }
+  if (mixed || !kids.length || oneLink || depth >= 8) {
+    var parts = (el.innerText || '').split(/[\n\t]+/);
+    for (var i = 0; i < parts.length && out.length < 30; i++) { var t = parts[i].trim(); if (t) out.push(t); }
+    return;
+  }
+  for (var k = 0; k < kids.length; k++) wnSegs(kids[k], out, depth + 1);
+}
+var wnDateSizeRe = /^(.*\d)\s+(\d+(\.\d+)?\s?(bytes?|[KMG](B|bytes?)?|B))$/i;   // "12/02 18:08 243.44KB" 처럼 날짜와 크기가 한 칸에 붙은 것
+function wnCells(e, doc){
+  var segs = [], cells = [];
+  wnSegs(e, segs, 0);
+  for (var i = 0; i < segs.length; i++) {
+    var m = wnDateSizeRe.exec(segs[i]);
+    if (m && wnIsDateCell(m[1])) { cells.push(m[1].trim()); cells.push(m[2]); } else cells.push(segs[i]);
   }
   return cells;
 }
@@ -80,24 +101,55 @@ function wnUnread(e, w, doc){
   return bold || /unread|unseen|noread|not_?read|new_?mail|\bnew\b/i.test(cls);
 }
 
+// 날짜·크기 말고는 글자가 없는 요소인지(날짜·크기만 모아 둔 칸)
+function wnThin(el){
+  var t = (el.textContent || '').replace(/\d+(\.\d+)?\s?(bytes?|[KMG](B|bytes?)?|B)\b/gi, '').replace(/오늘|어제|그제|오전|오후|AM|PM/gi, '').replace(/[\s\d:\/.\-()|,월화수목금토일]+/g, '');
+  return t.length < 2;
+}
+// 크기+날짜가 든 가장 작은 요소(leaf)에서 메일 한 통의 줄 요소를 정한다.
+// 그 요소가 표의 칸(td)이면 그 줄(tr)로, 날짜·크기만 든 요소이면 다른 글자(보낸 사람·제목)가 함께 들어올 때까지만 위로 올라간다.
+// 올라간 요소가 다른 메일의 줄까지 품게 되면 올라가지 않는다.
+function wnRowOf(leaf, leaves, doc){
+  function one(el){ var n = 0; for (var k = 0; k < leaves.length && n < 2; k++) if (el.contains(leaves[k])) n++; return n === 1 && (el.textContent || '').length < 2000; }
+  var cur = leaf;
+  for (var n = 0; n < 5 && wnThin(cur) && !/^(TD|TH)$/.test(cur.tagName); n++) {
+    var pe = cur.parentElement;
+    if (!pe || pe === doc.body || /^(TBODY|THEAD|TABLE|UL|OL)$/.test(pe.tagName) || !one(pe)) break;
+    cur = pe;
+  }
+  if (/^(TD|TH)$/.test(cur.tagName)) {
+    var tr = cur.closest ? cur.closest('tr') : null;
+    if (tr && one(tr)) cur = tr;
+  }
+  return cur;
+}
+
 // 메일 목록의 줄을 찾는다(windows/WebmailNotifier/MailList.cs 의 ReadRowsJs 와 같은 방식).
-// 크기(KB·MB)와 날짜·시각이 함께 있는 가장 작은 요소를 한 줄로 보고 칸별 글자(c)·안읽음 표시(u)·요소(e)를 out 에 담는다.
+// 크기(KB·MB)와 날짜·시각이 함께 있는 가장 작은 요소를 찾고(leaf), 거기서 줄 요소를 정해(wnRowOf)
+// 칸별 글자(c)·안읽음 표시(u)·요소(e)를 out 에 담는다. leaf 는 진단용으로 함께 둔다.
 function wnScanStrict(w, depth, out){
   var doc; try { doc = w.document; if (!doc || !doc.body) return; } catch (e) { return; }
   try {
-    var all = doc.body.getElementsByTagName('*');
-    for (var i = 0; i < all.length && out.length < 60; i++) {
+    var all = doc.body.getElementsByTagName('*'), leaves = [];
+    for (var i = 0; i < all.length && leaves.length < 60; i++) {
       var e = all[i], tag = e.tagName;
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'OPTION' || tag === 'SELECT') continue;
       if (!wnMaybeRow(e.textContent || '') || !wnShown(e)) continue;
       var inner = false;
       for (var c = 0; c < e.children.length; c++) if (wnMaybeRow(e.children[c].textContent || '') && wnShown(e.children[c])) { inner = true; break; }
       if (inner) continue;
-      var cells = wnCells(e, doc);
-      var t = e.innerText || '';
+      leaves.push(e);
+    }
+    var seen = [];
+    for (var a = 0; a < leaves.length && out.length < 60; a++) {
+      var row = wnRowOf(leaves[a], leaves, doc);
+      if (seen.indexOf(row) >= 0) continue;
+      seen.push(row);
+      var cells = wnCells(row, doc);
+      var t = row.innerText || '';
       if (!wnIsRow(t) && !wnIsRow(cells.join('\t'))) continue;
       if (cells.length < 3) cells = [];
-      out.push({ t: t, c: cells, u: wnUnread(e, w, doc), e: e });
+      out.push({ t: t, c: cells, u: wnUnread(row, w, doc), e: row, leaf: leaves[a] });
     }
   } catch (x) { }
   if (depth < 4) for (var j = 0; j < w.frames.length; j++) wnScanStrict(w.frames[j], depth + 1, out);
@@ -105,7 +157,8 @@ function wnScanStrict(w, depth, out){
 
 // 칸 전체가 날짜·시각인 글자("2026/12/02 09:35", "12/02 09:35", "09:35", "오늘 09:35", "오후 3:05")
 var wnDateCellRe = /^(오늘|어제|그제)?\s*(\d{2,4}[\/.\-]\d{1,2}[\/.\-]\d{1,2}\.?)?\s*(\(?[월화수목금토일]\)?)?\s*((오전|오후|AM|PM)?\s*\d{1,2}:\d{2}(:\d{2})?)?$/i;
-function wnIsDateCell(t){ t = (t || '').trim(); return t.length >= 4 && t.length <= 26 && /\d/.test(t) && wnDateCellRe.test(t); }
+var wnShortDateRe = /^\d{1,2}[\/.\-]\d{1,2}\.?\s*(\(?[월화수목금토일]\)?)?\s+(오전|오후|AM|PM)?\s*\d{1,2}:\d{2}(:\d{2})?$/i;   // "12/02 09:35"(연도 없음)
+function wnIsDateCell(t){ t = (t || '').trim(); return t.length >= 4 && t.length <= 26 && /\d/.test(t) && (wnDateCellRe.test(t) || wnShortDateRe.test(t)); }
 
 // 느슨한 방식: 크기 표시가 없거나 모양이 다른 목록용. 날짜·시각만 들어 있는 칸을 찾고, 그 칸에서 위로 올라가
 // '날짜 칸이 하나뿐인 가장 큰 요소'를 한 줄로 본다. 메일함 목록(tree) 안은 보지 않는다. 엄격한 방식이 한 줄도 못 찾았을 때만 쓴다.

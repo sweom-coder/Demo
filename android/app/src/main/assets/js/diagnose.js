@@ -34,7 +34,7 @@ function main(keepCsv){
     }
     return p.join('>');
   }
-  var R = { ver: 2, top: location.pathname, vw: window.innerWidth, vh: window.innerHeight, vis: document.visibilityState,
+  var R = { ver: 3, top: location.pathname, vw: window.innerWidth, vh: window.innerHeight, vis: document.visibilityState,
             editing: wnEditingWhy(window, 0), frames: [], headers: [], tree: null, strict: 0, loose: 0, rows: [], near: [], text: [], login: null };
 
   var treeEl = wnTree(window, 0);
@@ -77,8 +77,38 @@ function main(keepCsv){
   for (var s = 0; s < use.length && s < 3; s++) {
     var cells = [];
     for (var c = 0; c < use[s].c.length && c < 12; c++) cells.push(mask(use[s].c[c], 40));
-    R.rows.push({ at: path(use[s].e), n: use[s].c.length, c: cells, u: use[s].u, t: use[s].c.length ? '' : mask(use[s].t, 120) });
+    R.rows.push({ at: path(use[s].e), n: use[s].c.length, c: cells, u: use[s].u, t: use[s].c.length ? '' : mask(use[s].t, 120),
+                  leaf: use[s].leaf && use[s].leaf !== use[s].e ? path(use[s].leaf, use[s].e) : '' });
   }
+  // 줄 안의 모양(요소 이름·class·그림 파일 이름·굵기)과, 줄마다 다른 표시(읽음·안읽음을 가려낼 단서)
+  function cls(e){ return typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/).slice(0, 3).join('.') : ''; }
+  function bold(e){ try { return parseInt(e.ownerDocument.defaultView.getComputedStyle(e).fontWeight, 10) >= 600; } catch (x) { return false; } }
+  function img(e){ return String(e.getAttribute('src') || '').split(/[?#]/)[0].split('/').pop().substring(0, 30); }
+  R.shape = []; R.kinds = [];
+  if (use.length) try {
+    (function dump(e, depth){
+      if (R.shape.length >= 28 || depth > 7) return;
+      var own = '';
+      for (var n = e.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && (n.nodeValue || '').trim()) own += ' ' + n.nodeValue.trim();
+      R.shape.push(new Array(depth + 1).join('  ') + e.tagName.toLowerCase() + cls(e) + (e.tagName === 'IMG' ? ' [' + img(e) + ']' : '') +
+        (own ? ' "' + mask(own, 30) + '"' : '') + (own && bold(e) ? ' 굵게' : '') + (wnShown(e) ? '' : ' 숨김'));
+      for (var c = 0; c < e.children.length; c++) dump(e.children[c], depth + 1);
+    })(use[0].e, 0);
+    var seen = {}, order = [];
+    for (var q2 = 0; q2 < use.length; q2++) {
+      var e2 = use[q2].e, imgs = [], bolds = 0, cl = [], all2 = e2.querySelectorAll('*');
+      for (var z2 = 0; z2 < all2.length && z2 < 80; z2++) {
+        var x2 = all2[z2];
+        if (x2.tagName === 'IMG') { var nm = img(x2); if (nm && imgs.indexOf(nm) < 0) imgs.push(nm); }
+        else if (x2.children.length === 0 && (x2.textContent || '').trim() && bold(x2)) bolds++;
+        var c2 = cls(x2); if (c2 && cl.indexOf(c2) < 0 && cl.length < 14) cl.push(c2);
+      }
+      var sig = e2.tagName.toLowerCase() + cls(e2) + ' · 굵은 칸 ' + bolds + ' · 그림 [' + imgs.join(' ') + '] · class ' + cl.join(' ') + ' · 판정 ' + (use[q2].u ? '안읽음' : '읽음');
+      if (!seen[sig]) { seen[sig] = 0; order.push(sig); }
+      seen[sig]++;
+    }
+    for (var o2 = 0; o2 < order.length && o2 < 5; o2++) R.kinds.push(seen[order[o2]] + '줄: ' + order[o2]);
+  } catch (x6) { R.shapeErr = String(x6); }
   // 줄을 하나도 못 찾았으면: 크기·날짜가 적힌 가장 작은 요소와 그 위쪽 요소들의 모양
   if (!strict.length) (function near(w, depth){
     try {
