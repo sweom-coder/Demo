@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="app.webmailnotifier.LoginBridgeTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-03T02:34:12" hostname="ip-10-0-138-84" time="0.007">
+  <properties/>
+  <testcase name="keeps_latest_value_of_the_first_form_only" classname="app.webmailnotifier.LoginBridgeTest" time="0.006"/>
+  <testcase name="ignores_when_login_page_is_not_showing" classname="app.webmailnotifier.LoginBridgeTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

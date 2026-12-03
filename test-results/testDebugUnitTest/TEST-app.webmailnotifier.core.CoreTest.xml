@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="app.webmailnotifier.core.CoreTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-03T02:34:13" hostname="ip-10-0-138-84" time="0.111">
+  <properties/>
+  <testcase name="folder_list_header" classname="app.webmailnotifier.core.CoreTest" time="0.036"/>
+  <testcase name="mail_dates" classname="app.webmailnotifier.core.CoreTest" time="0.006"/>
+  <testcase name="json_parse_and_frames" classname="app.webmailnotifier.core.CoreTest" time="0.007"/>
+  <testcase name="kotsa_layout" classname="app.webmailnotifier.core.CoreTest" time="0.009"/>
+  <testcase name="mail_rows_and_new_mail" classname="app.webmailnotifier.core.CoreTest" time="0.015"/>
+  <testcase name="noise_removal" classname="app.webmailnotifier.core.CoreTest" time="0.003"/>
+  <testcase name="candidates_basic" classname="app.webmailnotifier.core.CoreTest" time="0.003"/>
+  <testcase name="mail_store_and_home_list" classname="app.webmailnotifier.core.CoreTest" time="0.019"/>
+  <testcase name="recount_with_picked_candidate" classname="app.webmailnotifier.core.CoreTest" time="0.002"/>
+  <testcase name="hours_session_domain" classname="app.webmailnotifier.core.CoreTest" time="0.0"/>
+  <testcase name="index_and_invalid_regex" classname="app.webmailnotifier.core.CoreTest" time="0.003"/>
+  <testcase name="mail_rows_date_forms_and_key" classname="app.webmailnotifier.core.CoreTest" time="0.001"/>
+  <testcase name="session_extension_quiet_hours_state" classname="app.webmailnotifier.core.CoreTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
