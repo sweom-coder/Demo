@@ -150,6 +150,7 @@ class MainActivity : Activity() {
         WebHolder.webTabVisible = !onHome
         MailService.onStatusChanged = { runOnUiThread { refreshUi() } }
         if (onHome) newSince = prefs.homeViewedAt
+        MailService.instance?.recheckIfFailing()            // 확인이 실패해 있었으면(연결 끊김 배너) 앱을 여는 대로 다시 확인
         handler.removeCallbacks(minuteTick)
         handler.post(minuteTick)
         watchReader()
@@ -474,9 +475,11 @@ class MainActivity : Activity() {
             }
             Rules.HomeState.Disconnected -> {
                 banner.background = round(0xFFECEFF3.toInt(), 12)
-                bannerText.text = "웹메일에 연결하지 못하고 있습니다. 연결되면 자동으로 다시 확인합니다."
-                button = "지금 확인"
-                bannerAction = { checkNow() }
+                bannerText.text = svc?.disconnectText() ?: "웹메일에 연결하지 못하고 있습니다. 연결되면 자동으로 다시 확인합니다."
+                if (svc?.isChecking != true) {              // 다시 확인하는 중에는 단추를 감춘다
+                    button = "지금 확인"
+                    bannerAction = { checkNow() }
+                }
             }
         }
         bannerButton.visibility = if (button != null) View.VISIBLE else View.GONE

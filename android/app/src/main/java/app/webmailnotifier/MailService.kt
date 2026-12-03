@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -91,6 +92,13 @@ class MailService : Service() {
     private var lastKeepAlive = 0L
     private var lastRecover = 0L
     private var errorStreak = 0
+    /** 연달아 실패하기 시작한 시각과 마지막 실패의 까닭(홈 화면 배너에 보여 준다). */
+    private var errorSince = 0L
+    private var errorKind = Rules.FailKind.Other
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+
+    /** 까닭을 붙인 확인 실패. */
+    private class CheckFail(val kind: Rules.FailKind, message: String) : IllegalStateException(message)
     private var prevPwVisible = false
 
     val isChecking: Boolean get() = checking
@@ -146,7 +154,30 @@ class MailService : Service() {
         }
         handler.postDelayed(ticker, TICK_MS)
         scheduleAlarm()
+        watchNetwork()
         updateStatus()
+    }
+
+    /** 인터넷이 다시 연결되면, 실패해 있던 확인을 다음 주기까지 기다리지 않고 곧 다시 한다. */
+    private fun watchNetwork() {
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                handler.postDelayed({ recheckIfFailing() }, 3_000L)
+            }
+
+            // 절전(Doze)으로 막혀 있던 이 앱의 인터넷이 풀렸을 때
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+                if (!blocked) handler.postDelayed({ recheckIfFailing() }, 3_000L)
+            }
+        }
+        if (runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb) }.isSuccess) netCallback = cb
+    }
+
+    /** 확인이 실패해 있는 상태면(연결 끊김 배너) 곧 다시 확인한다. 앱 화면을 다시 열었을 때와 인터넷이 돌아왔을 때 부른다. */
+    fun recheckIfFailing() {
+        if (errorStreak == 0 && !WebHolder.topNavFailed) return
+        tryRecover()
+        checkSoon()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -156,6 +187,8 @@ class MailService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
+        netCallback?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } }
+        netCallback = null
         cancelAlarm()
         scope.cancel()
         if (instance === this) instance = null
@@ -385,6 +418,7 @@ class MailService : Service() {
         var page: PageSnapshot? = null
         var rows: List<MailRow>? = null
         var folderRows: Map<String, List<MailRow>> = emptyMap()
+        var failKind = Rules.FailKind.Other
         val renderWait = prefs.renderWaitSec.coerceIn(1, 30) * 1000L
         // 웹메일 화면을 보고 있는 중에는(메일을 읽거나 쓰는 중일 수 있으므로) 수동 확인일 때만 새로고침
         val mayReload = manual || !WebHolder.userOnWeb
@@ -392,7 +426,7 @@ class MailService : Service() {
         val mayReturn = manual || (WebHolder.activityResumed && !WebHolder.userOnWeb)
         try {
             if (!WebHolder.exists()) throw IllegalStateException("웹메일 화면이 없습니다. 앱을 열어 로그인해 주세요.")
-            if (!networkAvailable()) throw IllegalStateException("인터넷에 연결되어 있지 않습니다.")
+            if (!networkAvailable()) throw CheckFail(Rules.FailKind.NoNetwork, "인터넷에 연결되어 있지 않습니다.")
             var reloadedPath = ""
             if (mayReload) call("reader_off")   // 읽기 맞춤이 켜진 채면 메일함 목록이 가려져 있으므로 먼저 되돌린다
             if (mayReload && prefs.refreshFramePath.isNotEmpty()) {
@@ -400,7 +434,7 @@ class MailService : Service() {
                 note("메일함 프레임(${prefs.refreshFramePath}) 새로고침: $reloaded")
                 if (reloaded == "true") { reloadedPath = prefs.refreshFramePath; delay(renderWait) }
             }
-            if (WebHolder.topNavFailed) throw IllegalStateException("웹메일에 연결하지 못했습니다. 자동으로 다시 접속합니다.")
+            if (WebHolder.topNavFailed) throw CheckFail(Rules.FailKind.Server, "웹메일에 연결하지 못했습니다. 자동으로 다시 접속합니다.")
             page = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
             // 웹메일이 다른 화면(메일 본문·다른 메일함)에 있으면, 허용되는 경우에 한해 먼저 받은메일함으로 돌려놓고 읽는다
             note("받은메일함 머리글 " + (if (MailAnalyzer.inboxListShown(page)) "보임" else "안 보임") +
@@ -415,16 +449,19 @@ class MailService : Service() {
             tryAutoSetup(page)
             r = MailAnalyzer.analyze(page, prefs.criteria())
             note("안읽은 수: " + r.message)
+            if (r.status == CheckStatus.Error) failKind = Rules.FailKind.Page
             if (r.status == CheckStatus.Ok) {
                 rows = readInboxRows(page, r, mayReload, manual, inboxTried, reloadedPath, renderWait)
                 folderRows = readFolderRows(page, rows, mayReload, manual, renderWait)
             }
         } catch (e: Exception) {
             r = CheckResult(CheckStatus.Error, -1, "확인 실패: " + (e.message ?: e.javaClass.simpleName))
+            failKind = (e as? CheckFail)?.kind ?: Rules.FailKind.Other
+            note(r.message)
         }
 
         try {
-            record(r, page, rows, folderRows, manual)
+            record(r, page, rows, folderRows, manual, failKind)
         } finally {
             checking = false
             if (wl.isHeld) wl.release()
@@ -433,11 +470,16 @@ class MailService : Service() {
         return r
     }
 
-    private fun record(r: CheckResult, page: PageSnapshot?, rows: List<MailRow>?, folderRows: Map<String, List<MailRow>>, manual: Boolean) {
+    private fun record(
+        r: CheckResult, page: PageSnapshot?, rows: List<MailRow>?, folderRows: Map<String, List<MailRow>>, manual: Boolean,
+        failKind: Rules.FailKind = Rules.FailKind.Other,
+    ) {
         prefs.lastCheckAt = System.currentTimeMillis()
         prefs.lastStatus = r.message
 
         if (r.status == CheckStatus.Error) {
+            if (errorStreak == 0) errorSince = System.currentTimeMillis()
+            errorKind = failKind
             errorStreak++
             if (errorStreak >= 3 && !prefs.disconnectNotified && !manual) {
                 Notifications.alert(this, "웹메일 연결 끊김", "웹메일에 연결하지 못하고 있습니다. 그동안 새 메일 알림이 오지 않습니다.\n${r.message}")
@@ -887,6 +929,15 @@ class MailService : Service() {
     /** 앱 홈 화면 위쪽에 보여 줄 상태(정상·곧 로그아웃·로그인 필요·연결 끊김). */
     fun homeState(): Rules.HomeState =
         Rules.homeState(prefs.loginAt != null, errorStreak >= 2 || WebHolder.topNavFailed, sessionRemaining())
+
+    /** '연결하지 못함' 배너에 보여 줄 글: 까닭과 언제부터인지, 다시 확인하는 중이면 그 사실. */
+    fun disconnectText(): String {
+        val kind = if (errorStreak == 0) Rules.FailKind.Server else errorKind       // 확인 실패 없이 접속 오류 화면만 뜬 경우
+        val since = if (errorStreak == 0 || errorSince <= 0) "" else
+            java.time.Instant.ofEpochMilli(errorSince).atZone(java.time.ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
+        val restricted = runCatching { !getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
+        return Rules.disconnectText(kind, since, checking, restricted)
+    }
 
     fun statusText(): String {
         if (!::prefs.isInitialized) return "준비 중"

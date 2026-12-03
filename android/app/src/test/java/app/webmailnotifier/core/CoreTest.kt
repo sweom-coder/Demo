@@ -359,6 +359,16 @@ class CoreTest {
         assertEquals("김정기", noSize.sender); assertEquals("회의 안내", noSize.subject)
     }
 
+    @Test fun disconnect_banner_text() {
+        assertEquals("웹메일에 다시 연결해 확인하는 중입니다…", Rules.disconnectText(Rules.FailKind.NoNetwork, "16:40", true, true))
+        val net = Rules.disconnectText(Rules.FailKind.NoNetwork, "16:40", false, false)
+        assertTrue(net, net.contains("인터넷에 연결되지 않아 16:40부터 새 메일을 확인하지 못했습니다") && !net.contains("배터리"))
+        assertTrue(Rules.disconnectText(Rules.FailKind.NoNetwork, "16:40", false, true).contains("배터리 최적화 예외"))
+        assertTrue(Rules.disconnectText(Rules.FailKind.Server, "", false, true).startsWith("웹메일 서버에 접속하지 못해 새 메일을"))
+        assertTrue(Rules.disconnectText(Rules.FailKind.Page, "09:05", false, false).contains("[웹메일] 탭"))
+        assertEquals("새 메일을 확인하지 못했습니다. 연결되면 자동으로 다시 확인합니다.", Rules.disconnectText(Rules.FailKind.Other, " ", false, false))
+    }
+
     @Test fun sender_name_and_address() {
         assertEquals("Eunwoo Lim", MailList.nameOnly("Eunwoo Lim<eunwoo.lim@example.com|미국>"))
         assertEquals("eunwoo.lim@example.com", MailList.addressOnly("Eunwoo Lim<eunwoo.lim@example.com|미국>"))

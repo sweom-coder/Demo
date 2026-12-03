@@ -96,6 +96,25 @@ object Rules {
         else -> HomeState.Ok
     }
 
+    /** 새 메일 확인이 실패한 까닭: 휴대폰에 인터넷이 없음 / 웹메일 서버에 접속하지 못함 / 화면에서 메일함을 읽지 못함 / 그 밖. */
+    enum class FailKind { NoNetwork, Server, Page, Other }
+
+    /**
+     * 홈 화면의 '연결하지 못함' 배너 글. since: 실패가 시작된 시각("16:40", 모르면 ""), checking: 지금 다시 확인하는 중인지,
+     * batteryRestricted: 이 앱이 배터리 최적화(절전) 대상인지 — 절전 중에는 앱의 인터넷이 막혀 '인터넷 없음'으로 실패할 수 있다.
+     */
+    fun disconnectText(kind: FailKind, since: String, checking: Boolean, batteryRestricted: Boolean): String {
+        if (checking) return "웹메일에 다시 연결해 확인하는 중입니다…"
+        val from = if (since.isBlank()) "" else "${since.trim()}부터 "
+        return when (kind) {
+            FailKind.NoNetwork -> "휴대폰이 인터넷에 연결되지 않아 ${from}새 메일을 확인하지 못했습니다. 연결되면 바로 다시 확인합니다." +
+                if (batteryRestricted) " 화면을 꺼 둔 동안 자주 생기면 [설정]의 배터리 최적화 예외를 확인해 주세요." else ""
+            FailKind.Server -> "웹메일 서버에 접속하지 못해 ${from}새 메일을 확인하지 못했습니다. 자동으로 다시 접속합니다."
+            FailKind.Page -> "웹메일 화면에서 메일함을 읽지 못해 ${from}새 메일을 확인하지 못했습니다. [웹메일] 탭에서 화면을 확인해 주세요."
+            FailKind.Other -> "${from}새 메일을 확인하지 못했습니다. 연결되면 자동으로 다시 확인합니다."
+        }
+    }
+
     /**
      * 챙길 메일 한 통의 알림 문구. label: 메일함 이름이나 걸린 낱말("국토부", "의원실").
      * 상세 수준(메일 수만·보낸 사람까지·제목까지)은 일반 알림과 같게 지킨다.
