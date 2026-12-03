@@ -41,8 +41,11 @@ import app.webmailnotifier.core.HomeEntry
 import app.webmailnotifier.core.MailAnalyzer
 import app.webmailnotifier.core.MailList
 import app.webmailnotifier.core.Rules
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDateTime
@@ -143,9 +146,11 @@ class MainActivity : Activity() {
         if (onHome) newSince = prefs.homeViewedAt
         handler.removeCallbacks(minuteTick)
         handler.post(minuteTick)
+        watchReader()
     }
 
     override fun onPause() {
+        readerJob?.cancel()
         handler.removeCallbacks(minuteTick)
         if (onHome) prefs.homeViewedAt = System.currentTimeMillis() else WebHolder.markWebUse()
         WebHolder.activityResumed = false
@@ -373,6 +378,10 @@ class MainActivity : Activity() {
         paintTab(tabHome, home)
         paintTab(tabWeb, !home)
         refreshUi()
+        // 홈으로 나오면 읽기 맞춤을 되돌려 둔다(앱이 메일함 목록을 누를 수 있게). 웹메일 탭에서는 열린 메일을 지켜보며 맞춘다
+        if (home) WebHolder.peek()?.let { WebTools.readerOff(this, it) }
+        WebTools.readerPaused = false
+        watchReader()
         // 웹메일에서 메일을 읽고 돌아오면 목록(읽음 표시)을 곧바로 새로 읽는다
         if (cameBack) MailService.instance?.checkSoon()
     }
@@ -580,6 +589,31 @@ class MainActivity : Activity() {
     // ───────────────────────── 메일 열기·연장·확인 ─────────────────────────
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
+    private var readerJob: Job? = null
+
+    /**
+     * 웹메일 탭을 보는 동안 열어 둔 메일을 휴대폰 폭에 맞춘다(설정 '읽기 맞춤'이 켜져 있을 때).
+     * 메일이 열리면 맞추고, 메일 읽기 화면을 벗어나면(목록·답장 쓰기 등) 원래 배치로 되돌린다.
+     * 사용자가 [원래 화면]을 누른 메일은 다시 맞추지 않는다.
+     */
+    private fun watchReader() {
+        readerJob?.cancel()
+        if (onHome || !prefs.readerFit || prefs.loginAt == null) return
+        readerJob = scope.launch {
+            delay(500)
+            while (isActive && !onHome) {
+                val w = WebHolder.peek() ?: break
+                val st = runCatching { WebHolder.eval(Js.call(this@MainActivity, "reader_state"))?.trim('"') }.getOrNull()
+                when (st) {
+                    "on" -> WebTools.readerOn = true
+                    "stale" -> if (!WebTools.readerPaused && MailService.instance?.busy() != true) WebTools.readerApply(this@MainActivity, w, quiet = true)
+                    "gone" -> { if (WebTools.readerOn) WebTools.readerOff(this@MainActivity, w); WebTools.readerPaused = false }
+                }
+                delay(1200)
+            }
+        }
+    }
 
     /** 목록에서 누른 메일을 웹메일 원래 화면에서 연다(답장·전달도 그 화면에서). */
     private fun openMail(id: String) {

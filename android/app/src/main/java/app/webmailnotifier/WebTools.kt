@@ -15,13 +15,19 @@ import kotlin.math.abs
 
 /**
  * 웹메일 화면(원래 화면 그대로)을 휴대폰에서 보기 편하게 하는 도구 줄.
- * [원래 화면] 전체가 보이게 축소, [입력 칸 맞춤] 글 쓰는 칸이 화면 폭에 차게 확대, [가−][가＋] 글자 크기.
- * 화면 배율과 글자 크기만 바꾼다. 웹메일의 내용·버튼은 건드리지 않으며, 보내기는 항상 사용자가 직접 누른다.
+ * [원래 화면] 전체가 보이게 축소, [읽기 맞춤] 열어 둔 메일을 휴대폰 폭에 맞춤, [입력 칸 맞춤] 글 쓰는 칸이 화면 폭에 차게 확대, [가−][가＋] 글자 크기.
+ * 화면 배율·글자 크기와 화면 배치(읽기 맞춤)만 바꾼다. 웹메일의 내용·버튼은 건드리지 않으며, 보내기는 항상 사용자가 직접 누른다.
+ * 읽기 맞춤은 메일함 목록 등을 잠시 가리고 메일 영역을 키우는 것으로, 본문을 앱으로 가져오지 않고 [원래 화면]으로 되돌린다.
  */
 object WebTools {
     const val TEXT_MIN = 80
     const val TEXT_MAX = 200
     private const val TEXT_STEP = 10
+
+    /** 주 화면(웹메일 탭)에 읽기 맞춤이 켜져 있는지 */
+    @Volatile var readerOn = false
+    /** 사용자가 [원래 화면]을 눌러, 지금 열어 둔 메일은 자동으로 다시 맞추지 않기로 했는지 */
+    @Volatile var readerPaused = false
 
     private fun dp(v: View, n: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, n.toFloat(), v.resources.displayMetrics).toInt()
 
@@ -39,7 +45,8 @@ object WebTools {
             val t = TextView(a).apply {
                 text = label
                 gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                maxLines = 1
                 setTextColor(0xFF1F3864.toInt())
                 typeface = Typeface.DEFAULT_BOLD
                 minHeight = dp(row, 40)
@@ -55,16 +62,47 @@ object WebTools {
             return t
         }
 
-        button("원래 화면", 3f) { web()?.let { original(it, prefs) } }
-        button("입력 칸 맞춤", 3.4f) { web()?.let { fitEditor(a, it) } }
-        button("가−", 1.6f) { web()?.let { changeText(a, it, prefs, -TEXT_STEP) } }
-        button("가＋", 1.6f) { web()?.let { changeText(a, it, prefs, TEXT_STEP) } }
+        button("원래 화면", 2.7f) { web()?.let { original(a, it, prefs) } }
+        button("읽기 맞춤", 2.7f) { web()?.let { readerPaused = false; readerApply(a, it, quiet = false) } }
+        button("입력 칸 맞춤", 3.2f) { web()?.let { fitEditor(a, it) } }
+        button("가−", 1.3f) { web()?.let { changeText(a, it, prefs, -TEXT_STEP) } }
+        button("가＋", 1.3f) { web()?.let { changeText(a, it, prefs, TEXT_STEP) } }
         if (closeLabel != null && onClose != null) button(closeLabel, 1.8f) { onClose() }
         return row
     }
 
-    /** 전체 화면이 보이도록 가장 작게 줄이고 글자 크기도 처음대로. */
-    fun original(w: WebView, prefs: Prefs) {
+    /** 읽기 맞춤에 쓸 폭(CSS 픽셀): 휴대폰 화면 폭보다 조금 좁게 잡아 글자가 조금 크게 보이게 한다. */
+    fun readerTarget(w: WebView): String = (w.width / w.resources.displayMetrics.density / 1.1f).toInt().coerceAtLeast(240).toString()
+
+    /**
+     * 읽기 맞춤을 켠다: 열어 둔 메일이 있으면 메일함 목록 등을 가리고 메일 영역을 화면 폭에 맞춘다.
+     * quiet 가 아니면 못 켰을 때 까닭을 알려 준다(사용자가 버튼을 눌렀을 때).
+     */
+    fun readerApply(a: Activity, w: WebView, quiet: Boolean, done: (Boolean) -> Unit = {}) {
+        val js = try { Js.call(a, "reader_on", readerTarget(w)) } catch (_: Exception) { done(false); return }
+        w.evaluateJavascript(js) { r ->
+            val res = r?.trim('"')
+            if (res == "ok") {
+                if (w === WebHolder.peek()) readerOn = true
+                runCatching { w.zoomBy(0.02f) }   // 화면 배율은 전체 보기로(맞춘 메일이 화면 폭에 찬다)
+                w.scrollTo(0, 0)
+            } else if (!quiet) {
+                Toast.makeText(a, if (res == "editing") "쓰고 있는 글 칸이 있어 화면을 바꾸지 않았습니다." else "열어 둔 메일을 찾지 못했습니다. 메일을 연 화면에서 눌러 주세요.", Toast.LENGTH_LONG).show()
+            }
+            done(res == "ok")
+        }
+    }
+
+    /** 읽기 맞춤을 끈다(가렸던 것을 다시 보이게 하고 원래 배치로). */
+    fun readerOff(a: Activity, w: WebView) {
+        if (w === WebHolder.peek()) readerOn = false
+        runCatching { w.evaluateJavascript(Js.call(a, "reader_off"), null) }
+    }
+
+    /** 전체 화면이 보이도록 가장 작게 줄이고 글자 크기도 처음대로. 읽기 맞춤도 끈다. */
+    fun original(a: Activity, w: WebView, prefs: Prefs) {
+        readerPaused = true
+        readerOff(a, w)
         prefs.textZoom = 100
         w.settings.textZoom = 100
         runCatching { w.zoomBy(0.02f) }   // 최소 배율(전체 보기)까지 줄어든다

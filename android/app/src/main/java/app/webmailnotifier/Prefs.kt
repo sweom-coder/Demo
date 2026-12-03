@@ -54,6 +54,10 @@ class Prefs(context: Context) {
     var saveLogin by bool("saveLogin", true)
     /** 로그인 정보를 새로 저장했음을 화면에 한 번 알려야 하는지 */
     var loginSavedNotice by bool("loginSavedNotice", false)
+    /** 메일을 열면 휴대폰 폭에 맞춰 보여 준다(읽기 맞춤). 웹메일 화면의 배치만 잠시 바꾸며 본문을 앱으로 가져오지 않는다. */
+    var readerFit by bool("readerFit", true)
+    /** 이 웹메일이 메일 목록 표(table#mailList…)를 쓴다는 것을 확인했는지. 확인한 뒤에는 그 표 안에서만 목록을 읽는다(로그아웃하면 다시 확인). */
+    var listTableSeen by bool("listTableSeen", false)
     /** 웹메일 화면 글자 크기(%) */
     var textZoom by int("textZoom", 100)
     /** 홈 목록에서 안읽은 메일만 보기 */

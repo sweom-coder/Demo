@@ -34,7 +34,7 @@ function main(keepCsv){
     }
     return p.join('>');
   }
-  var R = { ver: 3, top: location.pathname, vw: window.innerWidth, vh: window.innerHeight, vis: document.visibilityState,
+  var R = { ver: 4, top: location.pathname, vw: window.innerWidth, vh: window.innerHeight, vis: document.visibilityState,
             editing: wnEditingWhy(window, 0), frames: [], headers: [], tree: null, strict: 0, loose: 0, rows: [], near: [], text: [], login: null };
 
   var treeEl = wnTree(window, 0);
@@ -125,6 +125,27 @@ function main(keepCsv){
       if (depth < 4) for (var j = 0; j < w.frames.length; j++) near(w.frames[j], depth + 1);
     } catch (x) { }
   })(window, 0);
+
+  // 메일 한 통을 열어 둔 화면이면: 이름표 위치, 메일 영역, 그 안의 겉 틀 모양(읽기 맞춤을 맞추는 데 씀). 본문 글자는 가린다
+  try {
+    var mv = wnMailView(window, 0);
+    if (mv) {
+      var md = mv.w.document, anc = wnTreeAnchor(md), pn = mv.from;
+      while (pn.parentElement && pn.parentElement !== md.body && pn.parentElement !== md.documentElement && !(anc && pn.parentElement.contains(anc))) pn = pn.parentElement;
+      R.mail = { from: path(mv.from), pane: path(pn), paneW: Math.round(pn.getBoundingClientRect().width), docW: md.documentElement.clientWidth,
+                 on: !!md.getElementById('wn-reader-style'), shape: [] };
+      (function dumpMail(e, depth){
+        if (R.mail.shape.length >= 45 || depth > 6) return;
+        var cs = mv.w.getComputedStyle(e), r = e.getBoundingClientRect(), own = '';
+        for (var n = e.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && (n.nodeValue || '').trim()) own += ' ' + n.nodeValue.trim();
+        if (r.width > 0 || depth === 0)
+          R.mail.shape.push(new Array(depth + 1).join('  ') + e.tagName.toLowerCase() + (e.id ? '#' + String(e.id).substring(0, 20) : '') + cls(e) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +
+            (cs.position !== 'static' ? ' ' + cs.position : '') + (cs.cssFloat !== 'none' ? ' float' : '') + (/(auto|scroll)/.test(cs.overflowY) ? ' 스크롤' : '') +
+            (own ? ' "' + mask(own, 16) + '"' : ''));
+        if (r.width > 0) for (var c = 0; c < e.children.length && c < 12; c++) dumpMail(e.children[c], depth + 1);
+      })(pn, 0);
+    }
+  } catch (x7) { R.mailErr = String(x7); }
 
   try { var lf = wnLoginForm(window, 0); if (lf) R.login = { idType: lf.id.type, idName: (lf.id.name || lf.id.id || '').substring(0, 20), pwName: (lf.pw.name || lf.pw.id || '').substring(0, 20) }; } catch (x5) { }
   return R;

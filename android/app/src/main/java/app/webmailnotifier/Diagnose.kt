@@ -52,7 +52,8 @@ object Diagnose {
         val rawRows = WebHolder.eval(Js.call(ctx, "read_rows"))
         val parsed = runCatching { MailList.parse(rawRows) }.getOrDefault(emptyList())
         val rawCount = runCatching { if (rawRows.isNullOrBlank() || rawRows == "null") -1 else JSONArray(rawRows).length() }.getOrDefault(-1)
-        line("  목록 줄: 화면에서 찾은 줄 " + (if (rawCount < 0) "응답 없음" else "${rawCount}개") + " · 해석한 줄 ${parsed.size}개")
+        if (rawRows?.trim('"') == "mailview") line("  목록 줄: 메일 한 통을 열어 둔 화면이라 읽지 않음")
+        else line("  목록 줄: 화면에서 찾은 줄 " + (if (rawCount < 0) "응답 없음" else "${rawCount}개") + " · 해석한 줄 ${parsed.size}개")
         parsed.take(3).forEachIndexed { i, m ->
             line("    해석 ${i + 1}: 보낸 사람 ${m.sender.length}자 · 제목 ${m.subject.length}자 · 날짜 \"${m.date}\" · " + (if (m.unread) "안읽음" else "읽음"))
         }
@@ -92,6 +93,11 @@ object Diagnose {
         d.optJSONArray("shape").strings().let { if (it.isNotEmpty()) { line("  첫 줄의 모양"); it.forEach { s -> line("    $s") } } }
         d.optJSONArray("kinds").strings().let { if (it.isNotEmpty()) { line("  줄의 종류(읽음·안읽음 표시 단서)"); it.forEach { s -> line("    $s") } } }
         if (d.has("shapeErr")) line("  줄 모양 읽기 오류: ${d.optString("shapeErr")}")
+        d.optJSONObject("mail")?.let { m ->
+            line("  메일 읽기 화면: 이름표 ${m.optString("from")}")
+            line("    메일 영역 ${m.optString("pane")} · 폭 ${m.optInt("paneW")}/${m.optInt("docW")} · 읽기 맞춤 " + (if (m.optBoolean("on")) "켜짐" else "꺼짐"))
+            m.optJSONArray("shape").strings().forEach { s -> line("    $s") }
+        }
         val near = d.optJSONArray("near")
         if (near != null && near.length() > 0) {
             line("  크기·날짜가 적힌 곳 주변(줄을 못 찾았을 때)")

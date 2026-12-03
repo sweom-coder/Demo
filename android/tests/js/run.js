@@ -39,6 +39,40 @@ const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringi
   const crdTree = (await p.evaluate(read('extract'))).tree;
   check('extract: 실제 구조에서 메일함 목록만', crdTree && crdTree.x.includes('국토부') && !crdTree.x.includes('김정기'), crdTree);
 
+  // ── 메일 한 통을 열어 둔 화면(읽기 화면): 목록으로 읽지 않는다 / 읽기 맞춤 ──
+  await open('crd.html');
+  eq('view_state: 목록', await p.evaluate(call('view_state')), 'list');
+  eq('reader_on: 목록 화면에서는 아무것도 하지 않음', [await p.evaluate(call('reader_on', '411')), await p.evaluate(() => document.querySelectorAll('[class*=wn-rd]').length)], ['nomail', 0]);
+  await open('crd-mail.html');
+  eq('view_state: 메일 읽기 화면', await p.evaluate(call('view_state')), 'mail');
+  eq('read_rows: 열어 둔 메일의 본문을 목록 줄로 읽지 않음', await p.evaluate(call('read_rows')), 'mailview');
+  await open('table-today.html');
+  eq('read_rows: 목록 표를 확인한 뒤에는 표가 없는 화면을 목록으로 읽지 않음', await p.evaluate(call('read_rows', '1')), 'mailview');
+  await open('crd.html');
+  eq('read_rows: 목록 표 안에서만 읽기', (await p.evaluate(call('read_rows', '1'))).length, 3);
+  await open('crd-mail.html');
+  eq('open_mail: 읽기 화면에서는 줄을 찾지 않음', await p.evaluate(call('open_mail', '수요일', '오후', '3:05')), 'notfound');
+  eq('reader_state: 켜기 전', await p.evaluate(call('reader_state')), 'stale');
+  const before = await p.evaluate(() => document.body.innerHTML.length);
+  eq('reader_on: 읽기 맞춤 켜기', await p.evaluate(call('reader_on', '411')), 'ok');
+  const rd = await p.evaluate(() => { const q = s => document.querySelector(s), r = e => e.getBoundingClientRect();
+    return { side: q('#sidebar').getClientRects().length, top: q('#top_menu').getClientRects().length, paneLeft: Math.round(r(q('.bx_outview')).left),
+      paneW: Math.round(r(q('.bx_outview')).width), docW: document.documentElement.clientWidth, scrollW: document.documentElement.scrollWidth,
+      open: getComputedStyle(q('.mail_scroll')).overflowY, bodyW: Math.round(r(q('.mail_body')).width), font: Math.round(r(q('.mail_body p')).height),
+      tool: q('.toolbar').getClientRects().length, head: q('.mail_head').getClientRects().length }; });
+  check('reader_on: 메일함 목록·위 메뉴는 가리고 메일 영역이 화면 폭에 참', rd.side === 0 && rd.top === 0 && rd.paneLeft === 0 && Math.abs(rd.paneW - rd.docW) <= 3 && rd.tool === 1 && rd.head === 1, rd);
+  check('reader_on: 따로 스크롤되던 칸을 펼치고 넓은 본문을 폭에 맞춤(옆으로 넘치지 않음)', rd.open === 'visible' && rd.bodyW <= rd.docW && rd.scrollW <= rd.docW + 3, rd);
+  eq('reader_state: 켜짐', await p.evaluate(call('reader_state')), 'on');
+  eq('reader_on: 켜진 채로 답장 버튼은 그대로 눌림', [await p.evaluate(() => { document.querySelector('.toolbar a').click(); return 1; }), await log()], [1, ['reply']]);
+  eq('reader_off: 끄기', await p.evaluate(call('reader_off')), true);
+  const after = await p.evaluate(() => ({ len: document.body.innerHTML.length, cls: document.querySelectorAll('[class*=wn-rd]').length, st: !!document.getElementById('wn-reader-style'),
+    side: document.querySelector('#sidebar').getClientRects().length, left: Math.round(document.querySelector('.bx_outview').getBoundingClientRect().left) }));
+  check('reader_off: 원래 화면으로 되돌아감', after.cls === 0 && !after.st && after.side === 1 && after.left === 210, { before, after });
+  const dgm = await p.evaluate(call('diagnose', '국토부')), dm = JSON.stringify(dgm);
+  check('diagnose: 메일 읽기 화면의 영역과 틀 모양', dgm.mail && /bx_outview/.test(dgm.mail.pane) && dgm.mail.shape.some(l => l.includes('div.mail_scroll') && l.includes('스크롤')) && !dgm.mail.on, dgm.mail);
+  check('diagnose: 메일 읽기 화면에서도 보낸 사람·본문은 남지 않음', !/Wootaek|임우택|김지성|엄성욱|example|안녕하세요|TARA|陈子凡/.test(dm), dm.substring(0, 1200));
+  eq('reader_off: 꺼진 뒤 한 번 더는 할 일 없음', await p.evaluate(call('reader_off')), false);
+
   // ── 메일함 열기 ──
   await open('actions.html');
   const tree = (await p.evaluate(read('extract'))).tree;

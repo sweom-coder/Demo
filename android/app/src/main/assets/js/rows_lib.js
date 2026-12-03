@@ -127,10 +127,10 @@ function wnRowOf(leaf, leaves, doc){
 // 메일 목록의 줄을 찾는다(windows/WebmailNotifier/MailList.cs 의 ReadRowsJs 와 같은 방식).
 // 크기(KB·MB)와 날짜·시각이 함께 있는 가장 작은 요소를 찾고(leaf), 거기서 줄 요소를 정해(wnRowOf)
 // 칸별 글자(c)·안읽음 표시(u)·요소(e)를 out 에 담는다. leaf 는 진단용으로 함께 둔다.
-function wnScanStrict(w, depth, out){
+function wnScanStrict(w, depth, out, root){
   var doc; try { doc = w.document; if (!doc || !doc.body) return; } catch (e) { return; }
   try {
-    var all = doc.body.getElementsByTagName('*'), leaves = [];
+    var all = (root || doc.body).getElementsByTagName('*'), leaves = [];
     for (var i = 0; i < all.length && leaves.length < 60; i++) {
       var e = all[i], tag = e.tagName;
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'OPTION' || tag === 'SELECT') continue;
@@ -152,7 +152,7 @@ function wnScanStrict(w, depth, out){
       out.push({ t: t, c: cells, u: wnUnread(row, w, doc), e: row, leaf: leaves[a] });
     }
   } catch (x) { }
-  if (depth < 4) for (var j = 0; j < w.frames.length; j++) wnScanStrict(w.frames[j], depth + 1, out);
+  if (!root && depth < 4) for (var j = 0; j < w.frames.length; j++) wnScanStrict(w.frames[j], depth + 1, out);
 }
 
 // 칸 전체가 날짜·시각인 글자("2026/12/02 09:35", "12/02 09:35", "09:35", "오늘 09:35", "오후 3:05")
@@ -192,7 +192,53 @@ function wnScanLoose(w, depth, out, tree){
   if (depth < 4) for (var j = 0; j < w.frames.length; j++) wnScanLoose(w.frames[j], depth + 1, out, tree);
 }
 
-function wnScanRows(w, depth, out){
+// 이 웹메일의 메일 목록 표(table#mailList_b 등)가 화면에 보이면 그것들을 돌려준다(읽기 진단으로 확인한 실제 구조).
+function wnListTables(w, depth, found){
+  try {
+    var t = w.document.querySelectorAll('table[id^=mailList]');
+    for (var i = 0; i < t.length; i++) if (wnShown(t[i])) found.push({ w: w, el: t[i] });
+    if (depth < 4) for (var j = 0; j < w.frames.length; j++) wnListTables(w.frames[j], depth + 1, found);
+  } catch (e) { }
+  return found;
+}
+
+// 메일 한 통을 열어 둔 화면(읽기 화면)인지: '보낸사람'·'받는사람' 이름표가 함께 보이는 문서를 찾는다.
+// 돌려주는 값: { w: 그 창, from: '보낸사람' 이름표 요소, to: '받는사람' 이름표 요소 } 또는 null
+function wnMailView(w, depth){
+  try {
+    var d = w.document, from = null, to = null;
+    var els = d.querySelectorAll('th,td,dt,dd,span,label,div,strong,b,em,li,p');
+    for (var i = 0; i < els.length && !(from && to); i++) {
+      var e = els[i];
+      if (e.children.length > 1) continue;
+      var t = (e.textContent || '');
+      if (t.length > 12) continue;
+      t = wnNorm(t).replace(/[:：]$/, '');
+      var isFrom = /^(보낸사람|보낸이|보낸분|보내는사람)$/.test(t), isTo = /^(받는사람|받는이|받는분)$/.test(t);
+      if ((!isFrom && !isTo) || !wnShown(e)) continue;
+      if (isFrom && !from) from = e; else if (isTo && !to) to = e;
+    }
+    if (from && to) return { w: w, from: from, to: to };
+    if (depth < 4) for (var j = 0; j < w.frames.length; j++) { var r = wnMailView(w.frames[j], depth + 1); if (r) return r; }
+  } catch (x) { }
+  return null;
+}
+
+// 지금 화면이 '메일 한 통을 열어 둔 화면'인지: 메일 목록 표가 보이지 않고 읽기 화면의 이름표가 있을 때. 없으면 null.
+function wnOpenMail(w, depth){
+  if (wnListTables(w, depth, []).length) return null;
+  return wnMailView(w, depth);
+}
+
+// 메일 목록의 줄을 읽는다. ① 이 웹메일의 목록 표가 보이면 그 안에서만 ② 없으면 화면 전체에서(크기+날짜 방식, 날짜 칸 방식).
+// 목록이 아닌 화면에서는 읽지 않고 out.mailview = true 로 알린다(메일 본문의 날짜·크기 글자를 목록 줄로 잘못 읽지 않게):
+// 메일 한 통을 열어 둔 화면이거나, tableOnly(이 웹메일은 목록 표를 쓴다는 것을 앱이 이미 확인함)인데 목록 표가 안 보일 때.
+function wnScanRows(w, depth, out, tableOnly){
+  var tables = wnListTables(w, depth, []);
+  for (var i = 0; i < tables.length; i++) wnScanStrict(tables[i].w, 0, out, tables[i].el);
+  if (out.length) return;
+  if (tableOnly) { if (!tables.length) out.mailview = true; return; }
+  if (!tables.length && wnMailView(w, depth)) { out.mailview = true; return; }
   wnScanStrict(w, depth, out);
   if (out.length === 0) wnScanLoose(w, depth, out, wnTree(w, 0));
 }
@@ -206,15 +252,18 @@ function wnListLike(t){
   return !!m && m.length >= 3;
 }
 
+// 메일함 목록의 기준 글자('보낸메일함')가 든 요소
+function wnTreeAnchor(d){
+  var els = d.querySelectorAll('a,span,li,td,div,p,label,dt,dd');
+  for (var i = 0; i < els.length; i++) if (/^보낸(메일|편지)함\d*$/.test(wnNorm(els[i].textContent))) return els[i];
+  return null;
+}
 // 메일함 목록 영역(extract.js 의 findTree 와 같은 방식): '보낸메일함' 글자에서 위로 올라가되 메일 목록이 섞이기 직전까지.
 function wnTree(w, depth){
   try {
     var d = w.document;
     var bad = wnListLike;
-    var els = d.querySelectorAll('a,span,li,td,div,p,label,dt,dd'), anchor = null;
-    for (var i = 0; i < els.length; i++) {
-      if (/^보낸(메일|편지)함\d*$/.test(wnNorm(els[i].textContent))) { anchor = els[i]; break; }
-    }
+    var anchor = wnTreeAnchor(d);
     if (anchor) {
       var best = anchor, cur = anchor.parentElement;
       while (cur && cur !== d.documentElement && cur !== d.body) {
@@ -298,4 +347,33 @@ function wnLoginForm(w, depth){
     if (depth < 4) for (var j = 0; j < w.frames.length; j++) { var r2 = wnLoginForm(w.frames[j], depth + 1); if (r2) return r2; }
   } catch (x) { }
   return null;
+}
+
+// ── 읽기 맞춤(reader_on·reader_off·reader_state 공용) ──
+// reader_on 이 붙인 표시와 style 을 그 문서에서 지운다. 지운 것이 있으면 true.
+function wnReaderClear(d){
+  var any = false, names = ['wn-rd-hide', 'wn-rd-chain', 'wn-rd-pane', 'wn-rd-open', 'wn-rd-wide', 'wn-rd-fit', 'wn-rd-root'];
+  for (var n = 0; n < names.length; n++) {
+    var els = d.querySelectorAll('.' + names[n]);
+    for (var i = 0; i < els.length; i++) { els[i].classList.remove(names[n]); any = true; }
+  }
+  var st = d.getElementById('wn-reader-style');
+  if (st && st.parentNode) { st.parentNode.removeChild(st); any = true; }
+  return any;
+}
+// 메일 영역 안에서: 따로 스크롤되는 칸은 펼치고, 영역보다 넓은 칸·그림은 폭에 맞춘다(메일 영역의 겉 틀 몇 단계만).
+function wnReaderFit(pane, w){
+  try {
+    var pw = pane.clientWidth, all = pane.getElementsByTagName('*');
+    for (var i = 0; i < all.length && i < 4000; i++) {
+      var e = all[i], tag = e.tagName;
+      if (tag === 'IMG') { if (e.naturalWidth > pw && !e.classList.contains('wn-rd-fit')) e.classList.add('wn-rd-fit'); continue; }
+      if (e.classList.contains('wn-rd-open') || e.classList.contains('wn-rd-wide')) continue;
+      var depth = 0; for (var a = e; a && a !== pane && depth < 9; a = a.parentElement) depth++;
+      if (depth > 8) continue;
+      var cs = w.getComputedStyle(e);
+      if (/(auto|scroll)/.test(cs.overflowY) && e.clientHeight > 80 && e.scrollHeight > e.clientHeight + 10) e.classList.add('wn-rd-open');
+      if (e.offsetWidth > pw + 2 && tag !== 'TR' && tag !== 'TBODY' && tag !== 'TD' && tag !== 'TH') e.classList.add('wn-rd-wide');
+    }
+  } catch (x) { }
 }
