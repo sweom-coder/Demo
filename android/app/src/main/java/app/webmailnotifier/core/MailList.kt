@@ -116,6 +116,13 @@ object MailList {
 
     fun short(s: String, max: Int) = if (s.length <= max) s else s.substring(0, max) + "…"
 
+    private val bracketAddrRe = Regex("""<\s*([^<>|\s"]+@[^<>|\s"]+)""")
+    private val bareAddrRe = Regex("""([^<>|\s",;]+@[^<>|\s",;]+)""")
+
+    /** 보낸 사람 글자에서 메일주소만("김정기 <jkkim@…|한국>" → "jkkim@…"). 주소가 없으면 "". */
+    fun addressOnly(sender: String): String =
+        (bracketAddrRe.find(sender) ?: bareAddrRe.find(sender))?.groupValues?.get(1) ?: ""
+
     /** 메일주소 꼴을 빼고 이름만("김정기 <jkkim@…>" → "김정기"). 이름이 없으면 주소 앞부분. */
     fun nameOnly(sender: String): String {
         var name = sender.replace(Regex("""\s*<[^>]*>?\s*$"""), "").trim().trim('"')

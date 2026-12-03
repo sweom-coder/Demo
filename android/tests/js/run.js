@@ -103,6 +103,24 @@ const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringi
   await open('crd-mail.html');
   const em0 = await p.evaluate(call('extract_mail', 'FW: 자료 문제 회신 심사'));
   check('extract_mail: 0.4.2 시험 화면', em0.st === 'ok' && em0.from.startsWith('LIM Wootaek') && em0.cc.startsWith('엄성욱') && em0.html.includes('긴 본문') && !em0.html.includes('23.90'), { ...em0, html: undefined });
+  // ── 실제 화면(0.4.3 화면 캡처로 확인): dl 안에 dt·dd, '보낸사람' dt 에 접기 단추 글자, 주소 옆에 '주소록에 등록' 등 ──
+  await open('crd-mail-dl.html');
+  eq('view_state: dl 꼴 메일 읽기 화면', await p.evaluate(call('view_state')), 'mail');
+  const dl1 = await p.evaluate(call('extract_mail', '[GRL Korea] EU CRA 대응 관련하여 연락드립니다.'));
+  check('extract_mail(dl): 이름표로 읽고 단추 글자·나라 표시는 뺌', dl1.st === 'ok' && dl1.mode === 'label' && dl1.labels === 4 && dl1.from === 'Eunwoo Lim <eunwoo.lim@example.com>' &&
+    dl1.to === 'sweom@example.or.kr, 김지성 <j@example.or.kr>' && dl1.cc === '"박하나" <h@example.or.kr>', { ...dl1, html: undefined });
+  check('extract_mail(dl): 본문에 머리 정보가 섞이지 않음', dl1.html.includes('안녕하세요, Sungwook 님.') && !/2026\/12\/03|열기\/닫기|주소록|수신거부|52\.101|eunwoo|sweom|박하나|flag_us/.test(dl1.html), dl1.html);
+  check('extract_mail(dl): 첨부파일 줄은 본문 위에 남기고, 눈에 안 보이게 해 둔 글자는 뺌', dl1.html.includes('첨부파일') && dl1.html.includes('CRA_안내.pdf') && dl1.html.startsWith('<dl>') &&
+    !/숨긴 글자|대체 글자/.test(dl1.html) && dl1.html.includes('<b>보낸사람:</b> someone'), dl1.html);
+  eq('extract_mail(dl): 아무것도 누르지 않음', await log(), []);
+  await p.evaluate(() => { const dt = document.getElementById('dtfrom'); dt.innerHTML = '<strong>보낸사람</strong><a class="btn_tog"><span class="blind">받는사람 열기/닫기</span></a>'; });
+  const dl2 = await p.evaluate(call('extract_mail', '[GRL Korea] EU CRA 대응 관련하여 연락드립니다.'));
+  check('extract_mail(dl): 이름표가 한 겹 더 싸여 있어도 같음', dl2.st === 'ok' && dl2.labels === 4 && dl2.from === dl1.from && dl2.to === dl1.to && dl2.html === dl1.html, { ...dl2, html: undefined });
+  await p.evaluate(() => { const dt = document.getElementById('dtfrom'); dt.innerHTML = '보낸사람 <a class="btn_tog">열기/닫기</a>'; });
+  const dl3 = await p.evaluate(call('extract_mail', '[GRL Korea] EU CRA 대응 관련하여 연락드립니다.'));
+  check('extract_mail(dl): 접기 단추 글자가 보이는 꼴이어도 같음', dl3.st === 'ok' && dl3.labels === 4 && dl3.from === dl1.from && dl3.html === dl1.html, { ...dl3, html: undefined });
+  eq('mail_action(dl): 전달', [await p.evaluate(call('mail_action', '전달', '[GRL Korea] EU CRA 대응 관련하여 연락드립니다.')), await log()], ['ok', ['forward']]);
+  eq('reader_on(dl): 읽기 맞춤도 그대로 동작', [await p.evaluate(call('reader_on', '411')), await p.evaluate(call('reader_off'))], ['ok', true]);
   await open('mail-frame.html'); await p.waitForTimeout(300);
   const ef = await p.evaluate(call('extract_mail', '12월 정기회의 안내'));
   check('extract_mail: 틀(iframe) 안의 본문을 풀어 넣음(dl 꼴 머리 부분)', ef.st === 'ok' && ef.frames === 1 && !ef.pending && ef.from === '홍길동 <hong@example.go.kr>' && ef.to === '엄성욱 <s@example.or.kr>' && ef.date === '2026-12-03 09:10' &&

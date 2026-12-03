@@ -152,16 +152,16 @@ class ScreenSmokeTest {
         assertFalse(pane.shown)
 
         // 목록에서 누른 줄의 정보로 먼저 띄운다
-        pane.showLoading("받은메일함", "자료 요구", "OO의원실", "09:35")
+        pane.showLoading("받은메일함", "자료 요구", "OO의원실<x@assembly.go.kr|한국>", "09:35")
         assertTrue(pane.shown)
         var t = texts(pane.view)
-        assertTrue(t.toString(), t.containsAll(listOf("‹ 목록", "받은메일함", "자료 요구", "OO의원실", "09:35", "본문을 불러오는 중…", "답장", "전달", "웹메일에서 보기")))
+        assertTrue(t.toString(), t.containsAll(listOf("‹ 목록", "받은메일함", "자료 요구", "O", "OO의원실", "x@assembly.go.kr", "09:35", "본문을 불러오는 중…", "답장", "전달", "웹메일에서 보기")))
         assertNull(find<WebView>(pane.view))
 
         // 읽어 온 본문: 스크립트를 실행하지 않는 화면에, 그림은 웹메일 서버 것만 받는 규칙을 붙여 넣는다
-        pane.showBody(MailContent("OO의원실 <x@assembly.go.kr>", "엄 <s@example.or.kr>", "", "<p>본문</p>", "https://mail.example.or.kr/", false))
+        pane.showBody(MailContent("OO 의원실 <y@assembly.go.kr>", "엄 <s@example.or.kr>", "", "<p>본문</p>", "https://mail.example.or.kr/", false))
         t = texts(pane.view)
-        assertTrue(t.toString(), t.contains("OO의원실 <x@assembly.go.kr>") && t.contains("받는 사람  엄 <s@example.or.kr>"))
+        assertTrue(t.toString(), t.containsAll(listOf("OO 의원실", "y@assembly.go.kr", "받는 사람  엄 <s@example.or.kr>")))
         assertFalse(t.toString(), t.any { it.startsWith("참조") } || t.contains("본문을 불러오는 중…"))
         val web = find<WebView>(pane.view)!!
         assertFalse(web.settings.javaScriptEnabled)

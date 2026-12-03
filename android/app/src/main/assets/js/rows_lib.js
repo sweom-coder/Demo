@@ -202,6 +202,31 @@ function wnListTables(w, depth, found){
   return found;
 }
 
+// 이름표 글자만 남긴다: 이름표 옆의 접기 단추 글자("받는사람 열기/닫기")와 끝의 쌍점을 뗀다.
+var wnToggleRe = /^(.+?)((보낸사람|받는사람|참조)?(열기\/닫기|펼치기|접기|더보기|상세보기))+$/;
+function wnLabelText(t){
+  t = wnNorm(t);
+  var m = wnToggleRe.exec(t);
+  if (m) t = m[1];
+  return t.replace(/[:：]$/, '');
+}
+// 화면에는 있지만 눈에는 보이지 않게 해 둔 요소인지(화면낭독기용 글자, 숨긴 층 등)
+function wnHiddenCs(cs, n){
+  try {
+    if (!cs) return false;
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return true;
+    if (parseFloat(cs.fontSize) === 0 || parseFloat(cs.textIndent) <= -500) return true;
+    if (cs.position === 'absolute' || cs.position === 'fixed') {
+      if (cs.clip && cs.clip !== 'auto' && /rect\(\s*[01](px)?[ ,]+[01](px)?[ ,]+[01](px)?[ ,]+[01](px)?\s*\)/.test(cs.clip)) return true;
+      if (/inset\(\s*(50|100)%/.test(cs.clipPath || '')) return true;
+      if (parseFloat(cs.left) <= -500 || parseFloat(cs.top) <= -500) return true;
+    }
+    if (cs.overflow !== 'visible' && n.tagName !== 'IMG' && cs.display !== 'inline' && (n.offsetWidth <= 1 || n.offsetHeight <= 1) && (n.textContent || '').trim()) return true;
+  } catch (x) { }
+  return false;
+}
+function wnHiddenEl(n, w){ try { return wnHiddenCs(w.getComputedStyle(n), n); } catch (x) { return false; } }
+
 // 메일 한 통을 열어 둔 화면(읽기 화면)인지: '보낸사람'·'받는사람' 이름표가 함께 보이는 문서를 찾는다.
 // 돌려주는 값: { w: 그 창, from: '보낸사람' 이름표 요소, to: '받는사람' 이름표 요소 } 또는 null
 function wnMailView(w, depth){
@@ -210,13 +235,14 @@ function wnMailView(w, depth){
     var els = d.querySelectorAll('th,td,dt,dd,span,label,div,strong,b,em,li,p');
     for (var i = 0; i < els.length && !(from && to); i++) {
       var e = els[i];
-      if (e.children.length > 1) continue;
+      if (e.children.length > 3) continue;
       var t = (e.textContent || '');
-      if (t.length > 12) continue;
-      t = wnNorm(t).replace(/[:：]$/, '');
+      if (t.length > 30) continue;
+      t = wnLabelText(t);
       var isFrom = /^(보낸사람|보낸이|보낸분|보내는사람)$/.test(t), isTo = /^(받는사람|받는이|받는분)$/.test(t);
-      if ((!isFrom && !isTo) || !wnShown(e)) continue;
-      if (isFrom && !from) from = e; else if (isTo && !to) to = e;
+      if ((!isFrom && !isTo) || !wnShown(e) || wnHiddenEl(e, w)) continue;
+      if (isFrom && !from) from = e;
+      else if (isTo && !to && !(from && from.contains(e))) to = e;
     }
     if (from && to) return { w: w, from: from, to: to };
     if (depth < 4) for (var j = 0; j < w.frames.length; j++) { var r = wnMailView(w.frames[j], depth + 1); if (r) return r; }
@@ -420,54 +446,73 @@ function wnHeadKind(t){
   if (/^숨은/.test(t)) return 'bcc';
   return 'date';
 }
+// 머리 부분의 값에서 빼는 단추 글자(주소 옆의 "주소록에 등록" 등)
+var wnActRe = /^((보낸사람|받는사람|참조)?(열기\/닫기|펼치기|접기|더보기|상세보기)|주소록에?(등록|추가)|주소록일괄등록|수신거부(목록에?)?(등록)?|수신확인|차단|스팸신고)$/;
+// 값 칸의 글자를 모은다: 보이는 것만, 단추 글자는 빼고(뺀 자리는 \u0001 로 표시해 두었다가 쉼표로 바꾼다)
+function wnValText(n, w){
+  if (n.nodeType === 3) return n.nodeValue || '';
+  if (n.nodeType !== 1 || !wnShown(n) || wnHiddenEl(n, w)) return '';
+  if (/^(SCRIPT|STYLE|SELECT|TEXTAREA)$/.test(n.tagName)) return '';
+  if (/^(BUTTON|INPUT)$/.test(n.tagName)) return '\u0001';
+  var t = wnNorm(n.textContent);
+  if (!t) return '';
+  if (t.length <= 16 && wnActRe.test(t)) return '\u0001';
+  var s = '';
+  for (var c = n.firstChild; c; c = c.nextSibling) s += wnValText(c, w) + (c.nodeType === 1 ? ' ' : '');
+  return s;
+}
+function wnValClean(s){
+  s = s.replace(/\s+/g, ' ').replace(/(\s*\u0001\s*)+/g, '\u0001').replace(/^\u0001|\u0001$/g, '').replace(/\s*[,;]?\u0001[,;]?\s*/g, ', ');
+  s = s.replace(/([^\s<>,;"]+@[^\s<>,;"]+)\s*<\1>/g, '$1');          // "a@b.kr <a@b.kr>" → "a@b.kr"
+  s = s.replace(/\|[^<>|,@]{1,12}>/g, '>');                           // 주소 뒤의 나라 표시("…|미국>")
+  return s.replace(/\s+([,>])/g, '$1').trim().substring(0, 3000);
+}
 // 메일 머리 부분(보낸사람·받는사람·참조…)의 값과, 머리 부분이 끝나는 곳을 찾는다.
 // 본문 안의 "보낸 사람:" 같은 글자를 머리로 잘못 보지 않게, 첫 이름표와 나란히(같은 줄이거나 이웃한 줄) 놓인 이름표까지만 본다.
+// 실제 화면(화면 캡처로 확인): dl 안에 dt(이름표)·dd(값)가 번갈아 놓이고, '보낸사람' dt 에는 접기 단추 글자가 함께 들어 있다.
 function wnMailHead(m, pane){
-  var H = m.from;
-  while (H && !H.contains(m.to)) H = H.parentElement;
-  if (!H) H = pane;
+  var w = m.w;
   function unit(e){                                   // 이름표만 감싼 겉 요소까지
-    var t = wnNorm(e.textContent);
-    while (e.parentElement && e.parentElement !== pane && wnNorm(e.parentElement.textContent) === t) e = e.parentElement;
+    var t = wnLabelText(e.textContent);
+    while (e.parentElement && e.parentElement !== pane && wnLabelText(e.parentElement.textContent) === t) e = e.parentElement;
     return e;
   }
-  var els = H.querySelectorAll('th,td,dt,dd,span,label,div,strong,b,em,li,p'), labs = [], seen = false;
+  var u0 = unit(m.from), labs = [{ k: 'from', u: u0 }], seen = false;
+  var els = pane.querySelectorAll('th,td,dt,dd,span,label,div,strong,b,em,li,p');
   for (var i = 0; i < els.length && labs.length < 12; i++) {
     var e = els[i];
-    if (e === m.from) seen = true;
-    if (!seen || e.children.length > 1) continue;
+    if (!seen) { if (e === m.from) seen = true; continue; }
+    if (u0.contains(e) || e.children.length > 3) continue;
     var t = e.textContent || '';
-    if (t.length > 14) continue;
-    t = wnNorm(t).replace(/[:：]$/, '');
-    if (!wnHeadRe.test(t) || !wnShown(e)) continue;
-    var u = unit(e);
-    if (labs.length) {
-      var p = labs[labs.length - 1].u;
-      if (u === p || p.contains(e)) continue;
-      var r1 = u.parentElement, r0 = p.parentElement;
-      if (!(r1 === r0 || (r1 && r0 && r1.parentElement === r0.parentElement))) break;
-    }
-    labs.push({ k: wnHeadKind(t), u: u });
+    if (t.length > 30) continue;
+    t = wnLabelText(t);
+    if (!wnHeadRe.test(t) || !wnShown(e) || wnHiddenEl(e, w)) continue;
+    var u = unit(e), p = labs[labs.length - 1].u;
+    if (u === p || p.contains(e)) continue;
+    var r1 = u.parentElement, r0 = p.parentElement;
+    if (r1 === r0 || (r1 && r0 && r1.parentElement === r0.parentElement)) { labs.push({ k: wnHeadKind(t), u: u }); continue; }
+    // 나란하지 않은 이름표: 머리 부분의 값 칸 안에 든 것이면 건너뛰고, 그 밖(본문)이면 여기서 끝낸다
+    var f0 = labs[0].u.parentElement, grp = labs.length > 1 && labs[1].u.parentElement === f0 ? f0 : (f0 ? f0.parentElement : null);
+    if (grp && grp !== pane && grp.contains(e)) continue;
+    break;
   }
   function isLab(n){ for (var j = 0; j < labs.length; j++) if (labs[j].u === n) return true; return false; }
-  function txt(n){
-    if (n.nodeType === 3) return n.nodeValue || '';
-    if (n.nodeType !== 1 || !wnShown(n)) return '';
-    return n.innerText || n.textContent || '';
-  }
-  function val(i){
-    var u = labs[i].u, row = u.parentElement, others = false, parts = [], c;
-    for (var j = 0; j < labs.length; j++) if (j !== i && row.contains(labs[j].u)) { others = true; break; }
-    if (!others && row !== pane) { for (c = row.firstChild; c; c = c.nextSibling) if (c !== u) parts.push(txt(c)); }
-    else { for (c = u.nextSibling; c; c = c.nextSibling) { if (isLab(c)) break; parts.push(txt(c)); } }
-    return parts.join(' ').replace(/\s+/g, ' ').trim().substring(0, 3000);
-  }
   var R = { from: '', to: '', cc: '', date: '', last: null, lastUnit: null, labels: labs.length };
   for (var k = 0; k < labs.length; k++) {
+    var lu = labs[k].u, row = lu.parentElement, others = false, parts = [], c, end = row;
+    for (var j = 0; j < labs.length; j++) if (j !== k && row.contains(labs[j].u)) { others = true; break; }
+    if (!others && row !== pane) { for (c = row.firstChild; c; c = c.nextSibling) if (c !== lu) parts.push(wnValText(c, w)); }
+    else {
+      end = lu;                                        // 이름표와 값이 번갈아 놓인 꼴(dt·dd): 다음 이름표(같은 종류의 요소) 앞까지가 값
+      for (c = lu.nextSibling; c; c = c.nextSibling) {
+        if (isLab(c) || (c.nodeType === 1 && c.tagName === lu.tagName)) break;
+        parts.push(wnValText(c, w)); end = c;
+      }
+    }
     var kind = labs[k].k;
-    if (kind === 'from' || kind === 'to' || kind === 'cc' || kind === 'date') { if (!R[kind]) R[kind] = val(k); }
+    if ((kind === 'from' || kind === 'to' || kind === 'cc' || kind === 'date') && !R[kind]) R[kind] = wnValClean(parts.join(' '));
+    R.last = end; R.lastUnit = lu;
   }
-  if (labs.length) { R.lastUnit = labs[labs.length - 1].u; R.last = R.lastUnit.parentElement; }
   return R;
 }
 
@@ -498,7 +543,7 @@ function wnSer(n, w, out, pre){
   if (tag === 'STYLE') { wnSerStyle(n, out); return; }
   var cs = null;
   try { cs = w.getComputedStyle(n); } catch (x) { }
-  if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return;
+  if (wnHiddenCs(cs, n)) return;
   var c;
   if (tag === 'IFRAME' || tag === 'FRAME') {
     try {
@@ -561,6 +606,7 @@ function wnSerAfter(start, pane, w, out){
     var open = '', close = '';
     if (/^(TBODY|THEAD|TFOOT|TABLE)$/.test(pt)) { open = '<table>'; close = '</table>'; }
     else if (pt === 'TR') { open = '<table><tr>'; close = '</tr></table>'; }
+    else if (pt === 'DL') { open = '<dl>'; close = '</dl>'; }
     var mark = out.s.length;
     for (var nx = cur.nextSibling; nx; nx = nx.nextSibling) if (!wnIsBar(nx)) wnSer(nx, w, out, '');
     if (open && out.s.length > mark) { out.s.splice(mark, 0, open); out.s.push(close); }

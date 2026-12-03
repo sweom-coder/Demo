@@ -359,6 +359,16 @@ class CoreTest {
         assertEquals("김정기", noSize.sender); assertEquals("회의 안내", noSize.subject)
     }
 
+    @Test fun sender_name_and_address() {
+        assertEquals("Eunwoo Lim", MailList.nameOnly("Eunwoo Lim<eunwoo.lim@example.com|미국>"))
+        assertEquals("eunwoo.lim@example.com", MailList.addressOnly("Eunwoo Lim<eunwoo.lim@example.com|미국>"))
+        assertEquals("jkkim@kotsa.or.kr", MailList.addressOnly("김정기 <jkkim@kotsa.or.kr>"))
+        assertEquals("s@example.or.kr", MailList.addressOnly("s@example.or.kr"))
+        assertEquals("s", MailList.nameOnly("s@example.or.kr"))
+        assertEquals("", MailList.addressOnly("국토교통부 자동차정책과"))
+        assertEquals("박하나", MailList.nameOnly("\"박하나\" <h@example.or.kr>"))
+    }
+
     @Test fun reader_page_rules() {
         // 그림을 받아도 되는 곳: 웹메일 서버의 https 주소뿐
         assertEquals("mail.example.or.kr", ReaderPage.hostOf("https://Mail.Example.or.kr/"))

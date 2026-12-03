@@ -45,7 +45,9 @@ object ReaderPage {
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
             "<meta name=\"color-scheme\" content=\"light\">" +
             "<style>html,body{background:#fff;color:#1B2330}" +
-            "body{margin:0;padding:14px 14px 28px;font-family:sans-serif;font-size:16px;line-height:1.6;word-break:break-word;overflow-wrap:anywhere}" +
+            "body{margin:0;padding:16px 16px 32px;font-family:sans-serif;font-size:16px;line-height:1.65;word-break:break-word;overflow-wrap:anywhere}" +
+            "#wn-mail dl{margin:0 0 14px;padding:8px 12px;border-radius:8px;background:#F5F7FA;color:#5B6675;font-size:14px}" +
+            "#wn-mail dt{font-weight:bold}#wn-mail dd{margin:0 0 4px}" +
             "#wn-mail *{max-width:100%!important;box-sizing:border-box}" +
             "#wn-mail img{height:auto!important}" +
             "#wn-mail pre{white-space:pre-wrap!important}" +
