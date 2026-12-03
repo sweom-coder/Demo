@@ -105,8 +105,10 @@ class SettingsActivity : Activity() {
         val home = text("웹메일 주소", prefs.homeUrl, InputType.TYPE_TEXT_VARIATION_URI)
         val desktop = switch("웹메일을 원래 화면(컴퓨터용 배치)으로 열기(권장)", prefs.desktopMode)
         note("원래 화면 구조를 읽어 메일 수·보낸 사람·제목을 찾습니다. 바꾸면 앱을 완전히 종료했다가 다시 열어야 적용됩니다.")
-        val reader = switch("메일을 열면 휴대폰 폭에 맞춰 보여 주기(읽기 맞춤)", prefs.readerFit)
-        note("메일함 목록 등을 잠시 가리고 메일만 크게 보여 줍니다. 웹메일 화면의 배치만 바꾸며 본문을 앱에 저장하지 않습니다. [원래 화면]을 누르면 되돌아갑니다.")
+        val readApp = switch("홈 목록·알림에서 누른 메일을 앱 화면에서 읽기", prefs.readInApp)
+        note("보낸 사람·제목·본문을 앱 화면으로 보여 줍니다. 본문은 화면에 보이는 동안만 휴대폰 메모리에 있고, 저장하거나 밖으로 보내지 않습니다. 답장·전달은 웹메일 쓰기 화면으로 넘어갑니다. 끄면 웹메일 화면에서 엽니다.")
+        val reader = switch("웹메일 화면에서 메일을 열면 휴대폰 폭에 맞춰 보여 주기(읽기 맞춤)", prefs.readerFit)
+        note("메일함 목록 등을 잠시 가리고 메일만 크게 보여 줍니다. 웹메일 화면의 배치만 바꿉니다. [원래 화면]을 누르면 되돌아갑니다.")
         val secure = switch("화면 캡처·최근 앱 미리보기에 내용 숨기기", prefs.secureScreen)
         note("켜면 이 앱 화면을 캡처할 수 없고, 최근 앱 목록의 미리보기에도 메일 내용이 보이지 않습니다.")
         val kw = text("로그인 화면 주소 키워드(보통 비움)", prefs.loginUrlKeyword)
@@ -129,6 +131,7 @@ class SettingsActivity : Activity() {
                 prefs.quietEndHour = quietEnd.int(7).coerceIn(0, 23)
                 prefs.secureScreen = secure.isChecked
                 prefs.readerFit = reader.isChecked
+                prefs.readInApp = readApp.isChecked
                 prefs.folders = folders.text.toString().split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }
                 prefs.keepAlive = keep.isChecked
                 prefs.saveLogin = saveLogin.isChecked

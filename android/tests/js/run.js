@@ -73,6 +73,46 @@ const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringi
   check('diagnose: 메일 읽기 화면에서도 보낸 사람·본문은 남지 않음', !/Wootaek|임우택|김지성|엄성욱|example|안녕하세요|TARA|陈子凡/.test(dm), dm.substring(0, 1200));
   eq('reader_off: 꺼진 뒤 한 번 더는 할 일 없음', await p.evaluate(call('reader_off')), false);
 
+  // ── 앱 읽기 화면(0.4.3): 열어 둔 메일에서 보낸 사람·받는 사람·본문을 가져온다 ──
+  await open('crd.html');
+  eq('extract_mail: 메일 목록 화면에서는 읽지 않음', (await p.evaluate(call('extract_mail', '아무 제목'))).st, 'list');
+  eq('mail_action: 메일 목록 화면에서는 누르지 않음', [await p.evaluate(call('mail_action', '답장', '')), await log()], ['nomail', []]);
+  await open('crd-mail-rich.html');
+  const em = await p.evaluate(call('extract_mail', 'FW: 자료 문제 회신 심사'));
+  check('extract_mail: 보낸 사람·받는 사람·참조', em.st === 'ok' && em.mode === 'label' && em.match && em.from === 'LIM Wootaek/임우택 <w.lim@example.com>' &&
+    em.to === '김지성 <j@example.or.kr>, 박하나 <h@example.or.kr>' && em.cc === '엄성욱 <s@example.or.kr>' && em.labels === 4, { ...em, html: undefined });
+  check('extract_mail: 본문만 가져옴(도구 줄·머리 부분·메일함 목록은 빼고)', em.html.includes('안녕하세요.') && em.html.includes('표 안의 글') && em.html.includes('report.pdf') &&
+    !/전체답장|완전삭제|수신거부|보낸사람 IP|23\.90|ico_star|받은메일함|국토부|w\.lim|답장|삭제/.test(em.html), em.html);
+  check('extract_mail: 본문 속의 "보낸 사람:" 글자는 머리로 보지 않고 본문에 남김', em.html.includes('<b>보낸 사람:</b>') && em.html.includes('陈子凡') && em.html.includes('转发'), em.html);
+  check('extract_mail: 스크립트·입력 칸·숨긴 글·끼워 넣는 개체는 버림', !/<script|hacked|<input|<button|<form|<iframe|<object|숨긴글|입력칸|evil\.example/i.test(em.html), em.html);
+  check('extract_mail: on… 속성·javascript 주소·위험한 서식은 버림', !/onclick|onerror|steal|javascript:|expression|target=/i.test(em.html) && em.html.includes('스크립트 링크') && em.html.includes('나쁜 서식') && em.html.includes('<p style="color:#333">'), em.html);
+  check('extract_mail: 링크·그림 주소는 http(s)·data 그림만', em.html.includes('<a href="https://www.example.com/doc?a=1&amp;b=2">문서 보기</a>') && em.html.includes('src="https://mail.example.or.kr/img/cid1.png"') &&
+    em.html.includes('data:image/png;base64,') && !em.html.includes('rel.png') && em.imgs === 3, em.html);
+  check('extract_mail: 글자는 그대로(꺾쇠는 글자로)·줄바꿈 유지 표시·표 속성', em.html.includes('&lt;TARA&gt;') && /<div class="plain" style="white-space:pre-wrap">첫째 줄\n둘째 줄<\/div>/.test(em.html) && em.html.includes('<table width="700">') && em.html.includes('bgcolor="#eeeeee"'), em.html);
+  check('extract_mail: 화면을 바꾸지 않고 아무것도 누르지 않음', await p.evaluate(() => !document.querySelector('[class*=wn-]') && log.length === 0), em.st);
+  eq('extract_mail: 제목이 다르면 알려 줌(match)', (await p.evaluate(call('extract_mail', '전혀 다른 제목의 메일'))).match, false);
+  eq('mail_action: 그 메일이 열려 있는지 확인(누르지 않음)', [await p.evaluate(call('mail_action', 'check', 'FW: 자료 문제 회신 심사')), await p.evaluate(call('mail_action', 'check', '전혀 다른 제목의 메일')), await log()], ['ok', 'other', []]);
+  eq('mail_action: 삭제 등 다른 버튼은 누를 수 없음', [await p.evaluate(call('mail_action', '삭제', '')), await p.evaluate(call('mail_action', '완전삭제', '')), await p.evaluate(call('mail_action', '전체답장', '')), await log()], ['unsafe', 'unsafe', 'unsafe', []]);
+  eq('mail_action: 답장(위쪽 도구 줄의 버튼 하나만)', [await p.evaluate(call('mail_action', '답장', 'FW: 자료 문제 회신 심사')), await log()], ['ok', ['reply']]);
+  eq('mail_action: 전달', [await p.evaluate(call('mail_action', '전달', 'FW: 자료 문제 회신 심사')), await log()], ['ok', ['forward']]);
+  eq('mail_action: 다른 메일이 열려 있으면 누르지 않음', [await p.evaluate(call('mail_action', '답장', '전혀 다른 제목의 메일')), await log()], ['other', []]);
+  const dgr = await p.evaluate(call('diagnose', '국토부')), dr = JSON.stringify(dgr);
+  check('diagnose: 앱 읽기 결과는 길이만, 이름표·버튼 낱말의 위치', dgr.read && dgr.read.st === 'ok' && dgr.read.labels === 4 && dgr.read.text > 50 && dgr.read.imgs === 3 &&
+    dgr.words.some(l => l.startsWith('보낸사람 @')) && dgr.words.some(l => l.startsWith('답장 @')), [dgr.read, dgr.words]);
+  check('diagnose: 본문·보낸 사람은 남지 않음', !/Wootaek|임우택|김지성|박하나|엄성욱|example|안녕하세요|TARA|陈子凡|report/.test(dr), dr.substring(0, 1500));
+  await open('crd-mail.html');
+  const em0 = await p.evaluate(call('extract_mail', 'FW: 자료 문제 회신 심사'));
+  check('extract_mail: 0.4.2 시험 화면', em0.st === 'ok' && em0.from.startsWith('LIM Wootaek') && em0.cc.startsWith('엄성욱') && em0.html.includes('긴 본문') && !em0.html.includes('23.90'), { ...em0, html: undefined });
+  await open('mail-frame.html'); await p.waitForTimeout(300);
+  const ef = await p.evaluate(call('extract_mail', '12월 정기회의 안내'));
+  check('extract_mail: 틀(iframe) 안의 본문을 풀어 넣음(dl 꼴 머리 부분)', ef.st === 'ok' && ef.frames === 1 && !ef.pending && ef.from === '홍길동 <hong@example.go.kr>' && ef.to === '엄성욱 <s@example.or.kr>' && ef.date === '2026-12-03 09:10' &&
+    ef.html.includes('회의는 12월 10일') && ef.html.includes('<style>.t{color:#036}</style>') && ef.html.includes('font-family:Gulim') && ef.html.includes('보낸사람 : 본문 안의 글자') && !/<script|<iframe|parent\.log/.test(ef.html), ef);
+  eq('mail_action: button 꼴 버튼', [await p.evaluate(call('mail_action', '전달', '12월 정기회의 안내')), await log()], ['ok', ['ran', 'forward']]);
+  await open('mail-nolabel.html');
+  const en = await p.evaluate(call('extract_mail', '12월 정기회의 안내'));
+  check('extract_mail: 이름표를 못 찾으면 제목 줄 뒤를 본문으로(대신 읽기)', en.st === 'ok' && en.mode === 'subject' && en.from === '' && en.html.includes('회의는 12월 10일') && en.html.includes('홍길동') && !en.html.includes('삭제'), en);
+  eq('extract_mail: 이름표도 제목도 못 찾으면 읽지 않음', [(await p.evaluate(call('extract_mail', '없는 제목'))).st, (await p.evaluate(call('extract_mail', ''))).st], ['nomail', 'nomail']);
+
   // ── 메일함 열기 ──
   await open('actions.html');
   const tree = (await p.evaluate(read('extract'))).tree;

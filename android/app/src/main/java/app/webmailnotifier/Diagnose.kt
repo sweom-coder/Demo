@@ -98,6 +98,15 @@ object Diagnose {
             line("    메일 영역 ${m.optString("pane")} · 폭 ${m.optInt("paneW")}/${m.optInt("docW")} · 읽기 맞춤 " + (if (m.optBoolean("on")) "켜짐" else "꺼짐"))
             m.optJSONArray("shape").strings().forEach { s -> line("    $s") }
         }
+        d.optJSONObject("read")?.let { r ->
+            line("  앱 읽기 화면(지금 화면에서 본문 가져오기): 결과 ${r.optString("st")}" + (if (r.optString("mode").isEmpty()) "" else " · 방식 ${r.optString("mode")}") +
+                " · 이름표 ${r.optInt("labels")}개 · 보낸 사람 ${r.optInt("from")}자 · 받는 사람 ${r.optInt("to")}자 · 참조 ${r.optInt("cc")}자" +
+                " · 본문 글자 ${r.optInt("text")} · HTML ${r.optInt("html")} · 그림 ${r.optInt("imgs")} · 틀 ${r.optInt("frames")}" +
+                (if (r.optBoolean("pending")) " · 불러오는 중" else "") + (if (r.optBoolean("cut")) " · 잘림" else ""))
+        }
+        if (d.has("readErr")) line("  앱 읽기 화면 오류: ${d.optString("readErr")}")
+        d.optJSONArray("words").strings().let { if (it.isNotEmpty()) { line("  읽기 화면의 이름표·버튼 낱말이 있는 곳"); it.forEach { s -> line("    $s") } } }
+        if (MailService.lastRead.isNotEmpty()) line("  마지막으로 앱 화면에 가져온 결과: ${MailService.lastRead}")
         val near = d.optJSONArray("near")
         if (near != null && near.length() > 0) {
             line("  크기·날짜가 적힌 곳 주변(줄을 못 찾았을 때)")

@@ -34,7 +34,7 @@ function main(keepCsv){
     }
     return p.join('>');
   }
-  var R = { ver: 4, top: location.pathname, vw: window.innerWidth, vh: window.innerHeight, vis: document.visibilityState,
+  var R = { ver: 5, top: location.pathname, vw: window.innerWidth, vh: window.innerHeight, vis: document.visibilityState,
             editing: wnEditingWhy(window, 0), frames: [], headers: [], tree: null, strict: 0, loose: 0, rows: [], near: [], text: [], login: null };
 
   var treeEl = wnTree(window, 0);
@@ -130,8 +130,7 @@ function main(keepCsv){
   try {
     var mv = wnMailView(window, 0);
     if (mv) {
-      var md = mv.w.document, anc = wnTreeAnchor(md), pn = mv.from;
-      while (pn.parentElement && pn.parentElement !== md.body && pn.parentElement !== md.documentElement && !(anc && pn.parentElement.contains(anc))) pn = pn.parentElement;
+      var md = mv.w.document, pn = wnPaneOf(mv.from, md);
       R.mail = { from: path(mv.from), pane: path(pn), paneW: Math.round(pn.getBoundingClientRect().width), docW: md.documentElement.clientWidth,
                  on: !!md.getElementById('wn-reader-style'), shape: [] };
       (function dumpMail(e, depth){
@@ -146,6 +145,30 @@ function main(keepCsv){
       })(pn, 0);
     }
   } catch (x7) { R.mailErr = String(x7); }
+
+  // 앱 읽기 화면(본문 가져오기)이 이 화면에서 어떻게 되는지: 결과와 길이만 남긴다(본문 글자는 남기지 않는다)
+  try {
+    if (!wnListTables(window, 0, []).length) {
+      var rm = wnReadMail('');
+      R.read = { st: rm.st, mode: rm.mode || '', labels: rm.labels || 0, from: (rm.from || '').length, to: (rm.to || '').length, cc: (rm.cc || '').length,
+                 text: rm.textLen || 0, html: (rm.html || '').length, imgs: rm.imgs || 0, frames: rm.frames || 0, cut: !!rm.cut, pending: !!rm.pending };
+      // 읽기 화면의 이름표·버튼 낱말이 어디에 있는지(낱말 자체는 정해 둔 것뿐이라 메일 내용이 아니다)
+      R.words = [];
+      (function words(w, depth){
+        try {
+          var els = w.document.querySelectorAll('th,td,dt,dd,span,label,div,strong,b,em,li,p,a,button');
+          for (var i = 0; i < els.length && R.words.length < 24; i++) {
+            var e = els[i], t = e.textContent || '';
+            if (t.length > 14 || !wnShown(e)) continue;
+            t = wnNorm(t).replace(/[:：]$/, '');
+            if (!/^(보낸사람|보낸이|보낸분|보내는사람|받는사람|받는이|받는분|참조|제목|답장|전체답장|전달|From|To|Cc|Subject)$/i.test(t)) continue;
+            R.words.push(t + ' @ ' + path(e) + ' 자식' + e.children.length);
+          }
+          if (depth < 4) for (var j = 0; j < w.frames.length; j++) words(w.frames[j], depth + 1);
+        } catch (x9) { }
+      })(window, 0);
+    }
+  } catch (x8) { R.readErr = String(x8).substring(0, 120); }
 
   try { var lf = wnLoginForm(window, 0); if (lf) R.login = { idType: lf.id.type, idName: (lf.id.name || lf.id.id || '').substring(0, 20), pwName: (lf.pw.name || lf.pw.id || '').substring(0, 20) }; } catch (x5) { }
   return R;

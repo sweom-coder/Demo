@@ -6,12 +6,10 @@ function main(target){
   if (wnEditing(window, 0)) return 'editing';
   var m = wnOpenMail(window, 0);
   if (!m) return 'nomail';
-  var w = m.w, d = w.document, anchor = wnTreeAnchor(d);
+  var w = m.w, d = w.document;
   // 메일 영역: '보낸사람' 이름표에서 위로 올라가되, 메일함 목록을 품게 되기 직전까지
-  var pane = m.from;
-  while (pane.parentElement && pane.parentElement !== d.body && pane.parentElement !== d.documentElement &&
-         !(anchor && pane.parentElement.contains(anchor))) pane = pane.parentElement;
-  if (pane === m.from || !pane.contains(m.to)) return 'nomail';
+  var pane = wnMailPane(m);
+  if (!pane) return 'nomail';
 
   wnReaderClear(d);
   var docW = d.documentElement.clientWidth || w.innerWidth || 0, t = parseFloat(target) || 0;

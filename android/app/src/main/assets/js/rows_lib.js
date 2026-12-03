@@ -377,3 +377,229 @@ function wnReaderFit(pane, w){
     }
   } catch (x) { }
 }
+
+// ── 열어 둔 메일 한 통(extract_mail·mail_action·reader_on·diagnose 공용) ──
+// 메일 영역: 그 요소에서 위로 올라가되, 메일함 목록을 품게 되기 직전까지.
+function wnPaneOf(el, d){
+  var anchor = wnTreeAnchor(d), pane = el;
+  while (pane.parentElement && pane.parentElement !== d.body && pane.parentElement !== d.documentElement &&
+         !(anchor && pane.parentElement.contains(anchor))) pane = pane.parentElement;
+  return pane;
+}
+// 이름표(보낸사람·받는사람)로 찾은 메일의 영역. 두 이름표를 함께 품지 못하면 null.
+function wnMailPane(m){
+  var pane = wnPaneOf(m.from, m.w.document);
+  return (pane === m.from || !pane.contains(m.to)) ? null : pane;
+}
+// 이름표를 못 찾았을 때: 제목 글자가 든 가장 작은 보이는 요소(메일함 목록·메일 목록 표 밖)를 찾는다.
+function wnMailBySubject(w, depth, ws){
+  try {
+    var d = w.document, tree = wnTree(w, 0), els = d.body ? d.body.getElementsByTagName('*') : [], hit = null;
+    for (var i = 0; i < els.length; i++) {
+      var e = els[i], t = e.textContent || '';
+      if (t.length > ws.length + 400 || /^(SCRIPT|STYLE|OPTION|TITLE)$/.test(e.tagName)) continue;
+      t = wnNorm(t);
+      if (t.indexOf(ws) < 0 || t.length > ws.length + 60 || !wnShown(e)) continue;
+      if ((tree && tree.contains(e)) || (e.closest && e.closest('table[id^=mailList]'))) continue;
+      if (hit && !hit.contains(e)) break;            // 처음 찾은 곳 안에서만 더 작은 요소로 좁힌다
+      hit = e;
+      if (!e.children.length) break;
+    }
+    if (hit) return { w: w, el: hit };
+    if (depth < 4) for (var j = 0; j < w.frames.length; j++) { var r = wnMailBySubject(w.frames[j], depth + 1, ws); if (r) return r; }
+  } catch (x) { }
+  return null;
+}
+
+var wnHeadRe = /^(보낸사람|보낸이|보낸분|보내는사람|받는사람|받는이|받는분|참조|참조인|숨은참조|보낸날짜|보낸시간|받은날짜|받은시간|날짜|일시|보낸사람IP)$/;
+function wnHeadKind(t){
+  if (/IP$/.test(t)) return 'ip';
+  if (/^보[낸내]/.test(t)) return /날짜|시간/.test(t) ? 'date' : 'from';
+  if (/^받는/.test(t)) return 'to';
+  if (/^참조/.test(t)) return 'cc';
+  if (/^숨은/.test(t)) return 'bcc';
+  return 'date';
+}
+// 메일 머리 부분(보낸사람·받는사람·참조…)의 값과, 머리 부분이 끝나는 곳을 찾는다.
+// 본문 안의 "보낸 사람:" 같은 글자를 머리로 잘못 보지 않게, 첫 이름표와 나란히(같은 줄이거나 이웃한 줄) 놓인 이름표까지만 본다.
+function wnMailHead(m, pane){
+  var H = m.from;
+  while (H && !H.contains(m.to)) H = H.parentElement;
+  if (!H) H = pane;
+  function unit(e){                                   // 이름표만 감싼 겉 요소까지
+    var t = wnNorm(e.textContent);
+    while (e.parentElement && e.parentElement !== pane && wnNorm(e.parentElement.textContent) === t) e = e.parentElement;
+    return e;
+  }
+  var els = H.querySelectorAll('th,td,dt,dd,span,label,div,strong,b,em,li,p'), labs = [], seen = false;
+  for (var i = 0; i < els.length && labs.length < 12; i++) {
+    var e = els[i];
+    if (e === m.from) seen = true;
+    if (!seen || e.children.length > 1) continue;
+    var t = e.textContent || '';
+    if (t.length > 14) continue;
+    t = wnNorm(t).replace(/[:：]$/, '');
+    if (!wnHeadRe.test(t) || !wnShown(e)) continue;
+    var u = unit(e);
+    if (labs.length) {
+      var p = labs[labs.length - 1].u;
+      if (u === p || p.contains(e)) continue;
+      var r1 = u.parentElement, r0 = p.parentElement;
+      if (!(r1 === r0 || (r1 && r0 && r1.parentElement === r0.parentElement))) break;
+    }
+    labs.push({ k: wnHeadKind(t), u: u });
+  }
+  function isLab(n){ for (var j = 0; j < labs.length; j++) if (labs[j].u === n) return true; return false; }
+  function txt(n){
+    if (n.nodeType === 3) return n.nodeValue || '';
+    if (n.nodeType !== 1 || !wnShown(n)) return '';
+    return n.innerText || n.textContent || '';
+  }
+  function val(i){
+    var u = labs[i].u, row = u.parentElement, others = false, parts = [], c;
+    for (var j = 0; j < labs.length; j++) if (j !== i && row.contains(labs[j].u)) { others = true; break; }
+    if (!others && row !== pane) { for (c = row.firstChild; c; c = c.nextSibling) if (c !== u) parts.push(txt(c)); }
+    else { for (c = u.nextSibling; c; c = c.nextSibling) { if (isLab(c)) break; parts.push(txt(c)); } }
+    return parts.join(' ').replace(/\s+/g, ' ').trim().substring(0, 3000);
+  }
+  var R = { from: '', to: '', cc: '', date: '', last: null, lastUnit: null, labels: labs.length };
+  for (var k = 0; k < labs.length; k++) {
+    var kind = labs[k].k;
+    if (kind === 'from' || kind === 'to' || kind === 'cc' || kind === 'date') { if (!R[kind]) R[kind] = val(k); }
+  }
+  if (labs.length) { R.lastUnit = labs[labs.length - 1].u; R.last = R.lastUnit.parentElement; }
+  return R;
+}
+
+// 본문을 앱의 읽기 화면에 넘길 HTML 로 옮긴다. 보이는 것만 옮기고, 스크립트·입력 칸·끼워 넣는 개체는 버린다.
+// 같은 사이트의 틀(iframe) 안에 든 본문은 그 자리에 풀어 넣는다. 속성은 정해 둔 것만 남기고 주소는 http(s)·mailto 만 남긴다.
+var wnSerDrop = /^(SCRIPT|NOSCRIPT|OBJECT|EMBED|APPLET|LINK|META|BASE|TITLE|HEAD|INPUT|BUTTON|SELECT|OPTION|TEXTAREA|AUDIO|VIDEO|SOURCE|TRACK|CANVAS|SVG|MATH|TEMPLATE|MAP|AREA|DIALOG|PARAM)$/;
+var wnSerAttr = /^(href|src|alt|title|colspan|rowspan|width|height|align|valign|bgcolor|color|face|size|border|cellpadding|cellspacing|style|dir|lang|class|id|start|span|nowrap)$/;
+var wnSerVoid = /^(BR|HR|IMG|COL|WBR)$/;
+var wnSerBadCss = /expression\s*\(|javascript\s*:|vbscript\s*:|behavior\s*:|-moz-binding|@import|position\s*:\s*fixed/i;
+function wnEsc(s){ return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function wnEscA(s){ return wnEsc(s).replace(/"/g, '&quot;'); }
+function wnSerStyle(n, out){
+  var css = (n.textContent || '').replace(/@import[^;]*;?/gi, '').replace(/<\/?style/gi, '');
+  if (!css.trim() || wnSerBadCss.test(css) || css.length > 200000) return;
+  out.s.push('<style>' + css + '</style>'); out.n += css.length;
+}
+function wnSer(n, w, out, pre){
+  if (out.cut) return;
+  if (n.nodeType === 3) {
+    var tx = n.nodeValue || '';
+    if (tx) { out.s.push(wnEsc(tx)); out.n += tx.length; out.text += wnNorm(tx).length; }
+    return;
+  }
+  if (n.nodeType !== 1) return;
+  var tag = String(n.tagName).toUpperCase();
+  if (wnSerDrop.test(tag)) return;
+  if (out.n > 1500000) { out.cut = true; return; }
+  if (tag === 'STYLE') { wnSerStyle(n, out); return; }
+  var cs = null;
+  try { cs = w.getComputedStyle(n); } catch (x) { }
+  if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return;
+  var c;
+  if (tag === 'IFRAME' || tag === 'FRAME') {
+    try {
+      var fd = n.contentDocument, fw = n.contentWindow;
+      if (fd && fd.body) {
+        if (fd.readyState !== 'complete') out.pending = true;
+        out.frames++;
+        var bs = fd.body.getAttribute('style') || '';
+        out.s.push('<div class="wn-frame"' + (bs && !wnSerBadCss.test(bs) ? ' style="' + wnEscA(bs) + '"' : '') + '>');
+        var hs = fd.head ? fd.head.getElementsByTagName('style') : [];
+        for (var h = 0; h < hs.length; h++) wnSerStyle(hs[h], out);
+        for (c = fd.body.firstChild; c; c = c.nextSibling) wnSer(c, fw, out, '');
+        out.s.push('</div>');
+      }
+    } catch (x2) { }
+    return;
+  }
+  if (tag === 'FORM' || tag === 'BODY' || tag === 'HTML') { for (c = n.firstChild; c; c = c.nextSibling) wnSer(c, w, out, pre); return; }
+  var name = tag.toLowerCase(), s = '<' + name, style = '';
+  if (!/^[a-z][a-z0-9]*$/.test(name)) { for (c = n.firstChild; c; c = c.nextSibling) wnSer(c, w, out, pre); return; }
+  for (var i = 0; i < n.attributes.length; i++) {
+    var a = n.attributes[i], an = a.name.toLowerCase(), av = a.value;
+    if (!wnSerAttr.test(an)) continue;
+    if (an === 'href') {
+      if (tag !== 'A') continue;
+      try { av = n.href; } catch (x3) { continue; }
+      if (!/^(https?:|mailto:)/i.test(av)) continue;
+    } else if (an === 'src') {
+      if (tag !== 'IMG') continue;
+      try { av = n.currentSrc || n.src; } catch (x4) { continue; }
+      if (!/^https?:/i.test(av) && !/^data:image\/(png|jpe?g|gif|webp|bmp);base64,/i.test(av)) continue;
+    } else if (an === 'style') {
+      if (wnSerBadCss.test(av)) continue;
+      style = av; continue;
+    }
+    s += ' ' + an + '="' + wnEscA(av) + '"';
+  }
+  // 웹메일의 글꼴 서식(줄바꿈 유지)은 따라오지 않으므로, 줄바꿈을 그대로 보여 주던 곳은 표시해 둔다(일반 글 메일)
+  var keep = cs && /^pre/.test(cs.whiteSpace) ? 'pre' : '';
+  if (keep !== (pre || '') && tag !== 'PRE') style = (style ? style.replace(/;\s*$/, '') + ';' : '') + 'white-space:' + (keep ? 'pre-wrap' : 'normal');
+  if (tag === 'PRE') keep = 'pre';
+  if (style) s += ' style="' + wnEscA(style) + '"';
+  out.s.push(s + '>'); out.n += s.length;
+  if (tag === 'IMG') out.imgs++;
+  if (wnSerVoid.test(tag)) return;
+  for (c = n.firstChild; c; c = c.nextSibling) wnSer(c, w, out, keep);
+  out.s.push('</' + name + '>');
+}
+// 본문 아래에 한 번 더 붙는 도구 줄(답장·삭제 … 글자뿐인 묶음)인지. 본문으로 옮기지 않는다.
+var wnBarWords = /전체답장|답장|전달|완전삭제|삭제|수신거부|스팸신고|스팸차단|이동\/복사|이동|복사|추가기능|인쇄|목록|이전|다음|맨위로|위로|새로고침|[|▲▼△▽·]/g;
+function wnIsBar(n){
+  if (n.nodeType !== 1) return false;
+  var t = wnNorm(n.textContent);
+  return t.length > 1 && t.length < 80 && t.replace(wnBarWords, '') === '' && !n.querySelector('img,iframe,table');
+}
+// start 뒤에 오는 것을 pane 끝까지 문서 순서대로 옮긴다(표의 줄 사이에서 시작하면 표 꼴을 지켜 준다).
+function wnSerAfter(start, pane, w, out){
+  for (var cur = start; cur && cur !== pane; cur = cur.parentNode) {
+    var par = cur.parentNode, pt = par && par.tagName ? String(par.tagName).toUpperCase() : '';
+    var open = '', close = '';
+    if (/^(TBODY|THEAD|TFOOT|TABLE)$/.test(pt)) { open = '<table>'; close = '</table>'; }
+    else if (pt === 'TR') { open = '<table><tr>'; close = '</tr></table>'; }
+    var mark = out.s.length;
+    for (var nx = cur.nextSibling; nx; nx = nx.nextSibling) if (!wnIsBar(nx)) wnSer(nx, w, out, '');
+    if (open && out.s.length > mark) { out.s.splice(mark, 0, open); out.s.push(close); }
+  }
+}
+// 열어 둔 메일 한 통을 읽는다. 아무것도 누르거나 바꾸지 않는다.
+// 결과 st: 'ok' | 'list'(메일 목록이 보임 — 아직 열리지 않음) | 'nomail'(메일 읽기 화면을 못 찾음) | 'nobody'(본문이 비어 있음)
+function wnReadMail(subject){
+  var R = { st: 'nomail' };
+  if (wnListTables(window, 0, []).length) { R.st = 'list'; return R; }
+  var ws = wnNorm(subject), m = wnMailView(window, 0), pane = m ? wnMailPane(m) : null, w, start = null, alt = null;
+  if (pane) { R.mode = 'label'; w = m.w; }
+  else {
+    var sj = ws.length >= 2 ? wnMailBySubject(window, 0, ws) : null;
+    if (!sj) return R;
+    w = sj.w; pane = wnPaneOf(sj.el, w.document);
+    if (pane === sj.el) return R;
+    R.mode = 'subject'; start = sj.el;
+  }
+  R.match = !ws || wnNorm(pane.innerText || pane.textContent).indexOf(ws.substring(0, 12)) >= 0;
+  R.from = ''; R.to = ''; R.cc = ''; R.date = '';
+  if (R.mode === 'label') {
+    var h = wnMailHead(m, pane);
+    R.from = h.from; R.to = h.to; R.cc = h.cc; R.date = h.date; R.labels = h.labels;
+    start = h.last; alt = h.lastUnit;
+  }
+  function run(from){
+    var out = { s: [], n: 0, text: 0, imgs: 0, frames: 0, cut: false, pending: false };
+    if (from) wnSerAfter(from, pane, w, out);
+    return out;
+  }
+  var out = run(start);
+  if (!out.text && !out.imgs && alt) { out = run(alt); R.mode = 'label2'; }
+  R.pending = out.pending || w.document.readyState !== 'complete';
+  R.textLen = out.text; R.imgs = out.imgs; R.frames = out.frames; R.cut = out.cut;
+  if (!out.text && !out.imgs) { R.st = 'nobody'; return R; }
+  R.st = 'ok';
+  R.html = out.s.join('');
+  R.base = '';
+  try { R.base = w.location.protocol + '//' + w.location.host + '/'; } catch (x) { }
+  return R;
+}

@@ -58,6 +58,10 @@ class Prefs(context: Context) {
     var readerFit by bool("readerFit", true)
     /** 이 웹메일이 메일 목록 표(table#mailList…)를 쓴다는 것을 확인했는지. 확인한 뒤에는 그 표 안에서만 목록을 읽는다(로그아웃하면 다시 확인). */
     var listTableSeen by bool("listTableSeen", false)
+    /** 홈 목록·알림에서 누른 메일을 앱 읽기 화면으로 보여 주기(끄면 웹메일 화면에서 연다) */
+    var readInApp by bool("readInApp", true)
+    /** 앱 읽기 화면의 본문 글자 크기(%) */
+    var readTextZoom by int("readTextZoom", 100)
     /** 웹메일 화면 글자 크기(%) */
     var textZoom by int("textZoom", 100)
     /** 홈 목록에서 안읽은 메일만 보기 */

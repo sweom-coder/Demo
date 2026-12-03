@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebView
 import android.widget.Button
 import android.widget.ListView
 import android.widget.Switch
@@ -20,6 +21,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -139,6 +141,51 @@ class ScreenSmokeTest {
         controller.pause().stop().destroy()
     }
 
+    @Test fun read_pane_shows_mail_in_app_and_drops_it_on_close() {
+        val prefs = Prefs(app)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val a = controller.get()
+        idle()
+        var closed = 0
+        val asked = mutableListOf<String>()
+        val pane = ReadPane(a, prefs, onClose = { closed++ }, onAction = { asked.add(it) })
+        assertFalse(pane.shown)
+
+        // 목록에서 누른 줄의 정보로 먼저 띄운다
+        pane.showLoading("받은메일함", "자료 요구", "OO의원실", "09:35")
+        assertTrue(pane.shown)
+        var t = texts(pane.view)
+        assertTrue(t.toString(), t.containsAll(listOf("‹ 목록", "받은메일함", "자료 요구", "OO의원실", "09:35", "본문을 불러오는 중…", "답장", "전달", "웹메일에서 보기")))
+        assertNull(find<WebView>(pane.view))
+
+        // 읽어 온 본문: 스크립트를 실행하지 않는 화면에, 그림은 웹메일 서버 것만 받는 규칙을 붙여 넣는다
+        pane.showBody(MailContent("OO의원실 <x@assembly.go.kr>", "엄 <s@example.or.kr>", "", "<p>본문</p>", "https://mail.example.or.kr/", false))
+        t = texts(pane.view)
+        assertTrue(t.toString(), t.contains("OO의원실 <x@assembly.go.kr>") && t.contains("받는 사람  엄 <s@example.or.kr>"))
+        assertFalse(t.toString(), t.any { it.startsWith("참조") } || t.contains("본문을 불러오는 중…"))
+        val web = find<WebView>(pane.view)!!
+        assertFalse(web.settings.javaScriptEnabled)
+        val loaded = shadowOf(web).lastLoadDataWithBaseURL
+        assertEquals("https://mail.example.or.kr/", loaded.baseUrl)
+        assertTrue(loaded.data, loaded.data.contains("<div id=\"wn-mail\"><p>본문</p></div>") && loaded.data.contains("img-src https://mail.example.or.kr data:"))
+
+        // 글자 크기·버튼
+        findText(pane.view, "가＋")!!.performClick()
+        assertEquals(110, prefs.readTextZoom)
+        findText(pane.view, "전달")!!.performClick()
+        findText(pane.view, "웹메일에서 보기")!!.performClick()
+        findText(pane.view, "‹ 목록")!!.performClick()
+        assertEquals(listOf(ReadPane.FORWARD, ReadPane.ON_WEB), asked); assertEquals(1, closed)
+
+        // 닫으면 본문 화면을 없애고 글자도 지운다
+        pane.hide()
+        assertFalse(pane.shown)
+        assertNull(find<WebView>(pane.view))
+        pane.view.visibility = View.VISIBLE
+        assertFalse(texts(pane.view).toString(), texts(pane.view).any { it.contains("의원실") || it.contains("자료 요구") || it.contains("example") })
+        controller.pause().stop().destroy()
+    }
+
     @Test fun logged_out_starts_on_web_tab_and_home_asks_for_login() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val a = controller.get()
@@ -167,6 +214,7 @@ class ScreenSmokeTest {
         assertEquals(10, prefs.maxSessionHours); assertFalse(prefs.localOnly); assertFalse(prefs.secureScreen)
         assertEquals(listOf("국토부"), prefs.folders)
         assertTrue(prefs.saveLogin)                              // 로그인 정보 저장은 기본 켬
+        assertTrue(prefs.readInApp)                              // 누른 메일은 앱 화면에서 읽기가 기본
     }
 
     @Test fun settings_screen_shows_saved_login_state_and_can_clear_it() {

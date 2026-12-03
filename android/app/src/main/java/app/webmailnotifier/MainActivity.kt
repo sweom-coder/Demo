@@ -77,6 +77,12 @@ class MainActivity : Activity() {
     private lateinit var list: ListView
     private lateinit var empty: TextView
     private val adapter = HomeAdapter()
+    private lateinit var read: ReadPane
+
+    /** 앱 읽기 화면에 띄운 메일(없으면 null). */
+    private var readingId: String? = null
+    private var readJob: Job? = null
+    private var actionBusy = false
 
     private var onHome = false
     private var started = false
@@ -159,6 +165,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(minuteTick)
+        readJob?.cancel()
+        read.hide()
         MailService.onStatusChanged = null
         WebHolder.fileChooserLauncher = null
         WebHolder.detach(this)
@@ -168,11 +176,15 @@ class MainActivity : Activity() {
 
     /**
      * 뒤로 가기: 웹메일 최상위 화면을 벗어나면 강제 로그아웃되므로 페이지를 뒤로 넘기지 않는다.
-     * 웹메일 탭에서는 홈 목록으로, 홈에서는 앱만 내린다.
+     * 앱 읽기 화면에서는 목록으로, 웹메일 탭에서는 홈 목록으로, 홈에서는 앱만 내린다.
      */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (!onHome && prefs.loginAt != null) showTab(home = true) else moveTaskToBack(true)
+        when {
+            readingId != null -> closeRead()
+            !onHome && prefs.loginAt != null -> showTab(home = true)
+            else -> moveTaskToBack(true)
+        }
     }
 
     /** 알림을 눌러 들어온 경우의 처리(홈으로, 그 메일 열기, 로그인 유지시간 연장). */
@@ -182,7 +194,8 @@ class MainActivity : Activity() {
         i.removeExtra(Notifications.EXTRA_ACTION)
         i.removeExtra(Notifications.EXTRA_MAIL_ID)
         if (prefs.loginAt == null) return
-        showTab(home = true)
+        // 메일을 바로 읽으러 가는 길이면 목록 새로 읽기는 미룬다(웹메일 화면을 두 일이 번갈아 쓰느라 늦어지지 않게)
+        showTab(home = true, refresh = !(action == Notifications.ACTION_OPEN_MAIL && prefs.readInApp))
         when (action) {
             Notifications.ACTION_OPEN_MAIL -> if (mailId != null && MailService.store.find(mailId) != null) openMail(mailId)
             Notifications.ACTION_EXTEND -> askExtend()
@@ -249,12 +262,15 @@ class MainActivity : Activity() {
         content.addView(webPane, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         homePane = buildHome()
         content.addView(homePane, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        // 앱 읽기 화면: 홈 목록 위에 덮는다(누른 메일의 보낸 사람·제목·본문)
+        read = ReadPane(this, prefs, onClose = { closeRead() }, onAction = { readAction(it) })
+        content.addView(read.view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         // ── 아래 탭 ──
         root.addView(View(this).apply { setBackgroundColor(LINE) }, ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
         tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(WHITE) }
-        tabHome = tab("홈", IconDrawable.Kind.Home) { showTab(home = true) }
+        tabHome = tab("홈", IconDrawable.Kind.Home) { if (readingId != null && onHome) closeRead() else showTab(home = true) }
         tabWeb = tab("웹메일", IconDrawable.Kind.Web) { showTab(home = false) }
         tab("설정", IconDrawable.Kind.Settings) { startActivity(Intent(this, SettingsActivity::class.java)) }
         root.addView(tabs)
@@ -366,7 +382,8 @@ class MainActivity : Activity() {
 
     // ───────────────────────── 탭 ─────────────────────────
 
-    private fun showTab(home: Boolean) {
+    private fun showTab(home: Boolean, refresh: Boolean = true) {
+        if (readingId != null) closeRead(refresh = false)
         val now = System.currentTimeMillis()
         if (started && onHome && !home) prefs.homeViewedAt = now
         if (!started || (!onHome && home)) newSince = prefs.homeViewedAt
@@ -383,13 +400,15 @@ class MainActivity : Activity() {
         WebTools.readerPaused = false
         watchReader()
         // 웹메일에서 메일을 읽고 돌아오면 목록(읽음 표시)을 곧바로 새로 읽는다
-        if (cameBack) MailService.instance?.checkSoon()
+        if (cameBack && refresh) MailService.instance?.checkSoon()
     }
 
     // ───────────────────────── 홈 화면 그리기 ─────────────────────────
 
     private fun refreshUi() {
         val svc = MailService.instance
+        // 로그아웃됐으면(자동 로그아웃 포함) 읽고 있던 메일도 화면에서 내린다
+        if (readingId != null && prefs.loginAt == null) { closeRead(refresh = false); return }
         subtitle.text = when {
             svc == null -> getString(R.string.starting)
             svc.isChecking -> "새 메일 확인 중…"
@@ -615,18 +634,83 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 목록에서 누른 메일을 웹메일 원래 화면에서 연다(답장·전달도 그 화면에서). */
+    /** 목록·알림에서 누른 메일을 연다: 앱 읽기 화면으로(설정에서 끄면 웹메일 화면에서). */
     private fun openMail(id: String) {
+        if (prefs.readInApp) readInApp(id) else openOnWeb(id)
+    }
+
+    /** 누른 메일을 웹메일 원래 화면에서 연다(답장·전달도 그 화면에서). */
+    private fun openOnWeb(id: String) {
         val svc = MailService.instance ?: return
         subtitle.text = "메일 여는 중…"
-        scope.launch {
-            when (svc.openMail(id)) {
-                "ok" -> showTab(home = false)
-                "editing" -> { showTab(home = false); toast("쓰고 있는 메일이 있어 다른 메일을 열지 않았습니다.") }
-                "nologin" -> { showTab(home = false); toast("로그인이 필요합니다.") }
-                "busy" -> { refreshUi(); toast("새 메일을 확인하는 중입니다. 잠시 뒤 다시 눌러 주세요.") }
-                else -> { showTab(home = false); toast("웹메일 목록에서 그 메일을 찾지 못했습니다. 이 화면에서 직접 열어 주세요.") }
+        scope.launch { leaveToWeb(svc.openMail(id)) }
+    }
+
+    /** 웹메일 화면으로 넘어가며, 메일을 열지 못했으면 까닭을 알린다. */
+    private fun leaveToWeb(result: String, note: String? = null) {
+        when (result) {
+            "busy" -> { refreshUi(); toast("새 메일을 확인하는 중입니다. 잠시 뒤 다시 눌러 주세요.") }
+            else -> {
+                closeRead(refresh = false)
+                showTab(home = false, refresh = false)
+                when (result) {
+                    "ok" -> if (note != null) toast(note)
+                    "open" -> toast(note ?: "앱 화면으로 가져오지 못해 웹메일 화면으로 엽니다.")
+                    "editing" -> toast("쓰고 있는 메일이 있어 다른 메일을 열지 않았습니다.")
+                    "nologin" -> toast("로그인이 필요합니다.")
+                    else -> toast("웹메일 목록에서 그 메일을 찾지 못했습니다. 이 화면에서 직접 열어 주세요.")
+                }
             }
+        }
+    }
+
+    /**
+     * 누른 메일을 앱 읽기 화면으로 보여 준다. 목록의 보낸 사람·제목으로 화면을 먼저 띄우고,
+     * 보이지 않는 웹메일 화면에서 그 메일을 열어 본문을 읽어 온다. 가져오지 못하면 웹메일 화면으로 넘어간다.
+     */
+    private fun readInApp(id: String) {
+        val svc = MailService.instance ?: return
+        val item = svc.findMail(id)
+        if (item == null) { toast("목록에서 그 메일을 찾지 못했습니다. 새로고침 후 다시 눌러 주세요."); return }
+        if (!onHome) showTab(home = true, refresh = false)
+        readJob?.cancel()
+        readingId = id
+        read.showLoading(if (item.folder.isEmpty()) "받은메일함" else item.folder, item.row.subject, item.row.sender, item.row.date)
+        readJob = scope.launch {
+            val r = svc.readMail(id)
+            if (readingId != id) return@launch          // 그 사이 닫았거나 다른 메일을 눌렀다
+            val c = r.content
+            if (r.status == "ok" && c != null) read.showBody(c)
+            else if (r.status == "busy") { closeRead(refresh = false); toast("새 메일을 확인하는 중입니다. 잠시 뒤 다시 눌러 주세요.") }
+            else leaveToWeb(r.status)
+            refreshUi()
+        }
+    }
+
+    /** 앱 읽기 화면을 닫고 본문을 버린다. 읽고 나온 것이면 목록(읽음 표시)을 곧 새로 읽는다. */
+    private fun closeRead(refresh: Boolean = true) {
+        if (readingId == null) return
+        readingId = null
+        readJob?.cancel()
+        readJob = null
+        read.hide()
+        if (refresh) MailService.instance?.checkSoon()
+        refreshUi()
+    }
+
+    /** 앱 읽기 화면의 [답장]·[전달]·[웹메일에서 보기]: 웹메일 화면으로 넘긴다(쓰기·보내기는 그 화면에서 직접). */
+    private fun readAction(kind: String) {
+        val id = readingId ?: return
+        val svc = MailService.instance ?: return
+        if (actionBusy) return
+        actionBusy = true
+        read.setBusy(true)
+        scope.launch {
+            val r = try { svc.mailAction(id, kind) } finally { actionBusy = false; read.setBusy(false) }
+            if (readingId != id) return@launch
+            if (r == "busy") toast("새 메일을 확인하는 중입니다. 잠시 뒤 다시 눌러 주세요.")
+            else if (kind == ReadPane.ON_WEB) leaveToWeb(if (r == "open") "ok" else r)
+            else leaveToWeb(r, if (r == "open") "웹메일 화면에서 [$kind] 버튼을 눌러 주세요." else null)
         }
     }
 

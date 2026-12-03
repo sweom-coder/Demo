@@ -358,4 +358,41 @@ class CoreTest {
         val noSize = MailList.parseRow("", listOf("김정기", "회의 안내", "어제 15:07"), false)!!
         assertEquals("김정기", noSize.sender); assertEquals("회의 안내", noSize.subject)
     }
+
+    @Test fun reader_page_rules() {
+        // 그림을 받아도 되는 곳: 웹메일 서버의 https 주소뿐
+        assertEquals("mail.example.or.kr", ReaderPage.hostOf("https://Mail.Example.or.kr/"))
+        assertEquals("mail.example.or.kr", ReaderPage.hostOf("https://mail.example.or.kr:8443/main.crd"))
+        assertEquals("", ReaderPage.hostOf("http://mail.example.or.kr/"))
+        assertEquals("", ReaderPage.hostOf("file:///sdcard/x.html"))
+        assertEquals("", ReaderPage.hostOf(""))
+        val h = "mail.example.or.kr"
+        assertTrue(ReaderPage.allowed("https://mail.example.or.kr/img/cid1.png?x=1", h))
+        assertTrue(ReaderPage.allowed("HTTPS://MAIL.example.or.kr:443/a.png", h))
+        assertFalse(ReaderPage.allowed("http://mail.example.or.kr/img/cid1.png", h))
+        assertFalse(ReaderPage.allowed("https://mail.example.or.kr.evil.com/a.png", h))
+        assertFalse(ReaderPage.allowed("https://evil.com/mail.example.or.kr/a.png", h))
+        assertFalse(ReaderPage.allowed("https://mail.example.or.kr@evil.com/a.png", h))
+        assertFalse(ReaderPage.allowed("https://user:pw@mail.example.or.kr/a.png", h))
+        assertFalse(ReaderPage.allowed("https://mail.example.or.kr\\@evil.com/a.png", h))
+        assertFalse(ReaderPage.allowed("https://tracker.example.com/pixel.gif", h))
+        assertFalse(ReaderPage.allowed("data:image/png;base64,AAAA", h))
+        assertFalse(ReaderPage.allowed("https://mail.example.or.kr/a.png", ""))
+        // 본문 안의 링크
+        assertEquals(ReaderPage.Link.External, ReaderPage.linkKind("https://www.example.com/doc?a=1", h))
+        assertEquals(ReaderPage.Link.External, ReaderPage.linkKind("http://www.example.com/", h))
+        assertEquals(ReaderPage.Link.Webmail, ReaderPage.linkKind("https://mail.example.or.kr/download.crd?id=3", h))
+        assertEquals(ReaderPage.Link.Webmail, ReaderPage.linkKind("http://mail.example.or.kr/x", h))
+        assertEquals(ReaderPage.Link.Other, ReaderPage.linkKind("mailto:someone@example.com", h))
+        assertEquals(ReaderPage.Link.Other, ReaderPage.linkKind("intent://scan/#Intent;scheme=zxing;end", h))
+        assertEquals(ReaderPage.Link.Other, ReaderPage.linkKind("javascript:alert(1)", h))
+        // 감싼 문서: 스크립트·틀·양식 전송 없음, 그림은 웹메일 서버와 본문에 든 것만
+        val doc = ReaderPage.wrap("<p>본문</p>", h, cut = false)
+        assertTrue(doc.contains("default-src 'none'; img-src https://mail.example.or.kr data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"))
+        assertTrue(doc.contains("<div id=\"wn-mail\"><p>본문</p></div>"))
+        assertTrue(doc.contains("color-scheme") && doc.contains("width=device-width"))
+        assertFalse(doc.contains("<script") || doc.contains("앞부분만"))
+        assertTrue(ReaderPage.wrap("x", h, cut = true).contains("앞부분만"))
+        assertTrue(ReaderPage.wrap("x", "", cut = false).contains("img-src data:;"))
+    }
 }

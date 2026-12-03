@@ -19,18 +19,21 @@ import android.webkit.WebStorage
 import app.webmailnotifier.core.CheckResult
 import app.webmailnotifier.core.CheckStatus
 import app.webmailnotifier.core.Home
+import app.webmailnotifier.core.MailItem
 import app.webmailnotifier.core.MailAnalyzer
 import app.webmailnotifier.core.MailList
 import app.webmailnotifier.core.MailRow
 import app.webmailnotifier.core.MailStore
 import app.webmailnotifier.core.PageSnapshot
 import app.webmailnotifier.core.Rules
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -65,6 +68,12 @@ class MailService : Service() {
 
         /** 한 번 확인할 때 열어 보는 감시 메일함 수의 한도(확인이 길어지지 않게). */
         private const val MAX_FOLDER_VISITS = 3
+
+        /** 누른 메일이 열리고 본문이 다 뜰 때까지 기다리는 한도. */
+        private const val READ_WAIT_MS = 12_000L
+
+        /** 마지막으로 앱 읽기 화면에 메일을 가져온 결과(읽기 진단용). 결과와 길이만 담고 메일 내용은 담지 않는다. */
+        @Volatile var lastRead = ""
 
         private const val TICK_MS = 30_000L
         private const val ACTION_ALARM = "app.webmailnotifier.ALARM"
@@ -692,6 +701,22 @@ class MailService : Service() {
 
     // ───────────────────────── 메일 열기(홈 화면에서 누른 메일) ─────────────────────────
 
+    /** 웹메일 화면을 혼자 쓰는 동안 실행한다(새 메일 확인과 겹치지 않게). 30초 안에 차례가 오지 않으면 [busy]를 돌려준다. */
+    private suspend fun <T> withWeb(busy: T, block: suspend () -> T): T {
+        var waited = 0
+        while (checking && waited++ < 150) delay(200)
+        if (checking || WebHolder.loggingOut) return busy
+        checking = true
+        try {
+            return block()
+        } finally {
+            checking = false
+        }
+    }
+
+    /** 홈 목록의 그 메일(없으면 null). */
+    fun findMail(id: String): MailItem? = store.find(id)
+
     /**
      * 사용자가 앱 목록에서 누른 메일을 웹메일 화면에서 연다(그 메일함 목록을 띄우고 그 줄의 제목을 누름).
      * 결과: "ok" 열림, "editing" 메일 작성 중이라 건드리지 않음, "notfound" 목록에서 찾지 못함, "busy" 다른 작업 중, "nologin" 로그인 필요.
@@ -699,30 +724,115 @@ class MailService : Service() {
     suspend fun openMail(id: String): String {
         val item = store.find(id) ?: return "notfound"
         if (prefs.loginAt == null || !WebHolder.exists()) return "nologin"
-        var waited = 0
-        while (checking && waited++ < 150) delay(200)
-        if (checking || WebHolder.loggingOut) return "busy"
-        checking = true
-        try {
-            if (editing()) return "editing"
-            val renderWait = prefs.renderWaitSec.coerceIn(1, 30) * 1000L
-            call("reader_off")
-            val page = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
-            // 다른 메일을 열어 둔 화면이면 머리글이 맞아도 목록이 아니므로 그 메일함을 다시 눌러 목록을 띄운다
-            val mailOpen = jsString(call("view_state")) == "mail"
-            if (item.folder.isEmpty()) {
-                if ((mailOpen || (!MailAnalyzer.inboxListShown(page) && !inboxTrusted())) && jsString(call("open_inbox")) == "ok") delay(renderWait)
-            } else if (mailOpen || MailAnalyzer.inboxListShown(page) || MailAnalyzer.folderListShown(page, item.folder) != true) {
-                val res = jsString(call("open_folder", item.folder))
-                if (res == "editing") return "editing"
-                if (res == "ok") delay(renderWait)
+        return withWeb("busy") {
+            try {
+                openLocked(item)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "notfound"
             }
-            inboxSetAt = 0L   // 이제 웹메일 화면은 메일 본문(사용자가 보는 화면)
-            return jsString(call("open_mail", item.row.sender, item.row.subject, item.row.date)) ?: "notfound"
-        } catch (_: Exception) {
-            return "notfound"
-        } finally {
-            checking = false
+        }
+    }
+
+    /** [openMail]의 본체. 웹메일 화면을 혼자 쓰는 중([withWeb])에만 부른다. */
+    private suspend fun openLocked(item: MailItem): String {
+        if (editing()) return "editing"
+        val renderWait = prefs.renderWaitSec.coerceIn(1, 30) * 1000L
+        call("reader_off")
+        val page = MailAnalyzer.parseScriptResult(WebHolder.eval(asset("extract")))
+        // 다른 메일을 열어 둔 화면이면 머리글이 맞아도 목록이 아니므로 그 메일함을 다시 눌러 목록을 띄운다
+        // (이 웹메일이 목록 표를 쓰는 것을 이미 확인했다면, 목록 표가 안 보이는 화면은 모두 그렇게 본다)
+        val shown = jsString(call("view_state"))
+        val mailOpen = shown == "mail" || (prefs.listTableSeen && shown != "list")
+        if (item.folder.isEmpty()) {
+            if ((mailOpen || (!MailAnalyzer.inboxListShown(page) && !inboxTrusted())) && jsString(call("open_inbox")) == "ok") delay(renderWait)
+        } else if (mailOpen || MailAnalyzer.inboxListShown(page) || MailAnalyzer.folderListShown(page, item.folder) != true) {
+            val res = jsString(call("open_folder", item.folder))
+            if (res == "editing") return "editing"
+            if (res == "ok") delay(renderWait)
+        }
+        inboxSetAt = 0L   // 이제 웹메일 화면은 메일 본문(사용자가 보는 화면)
+        return jsString(call("open_mail", item.row.sender, item.row.subject, item.row.date)) ?: "notfound"
+    }
+
+    /**
+     * 앱 읽기 화면용: 그 메일을 웹메일 화면(보이지 않는 쪽)에서 열고, 보낸 사람·받는 사람·본문을 읽어 돌려준다.
+     * 읽은 내용은 돌려줄 뿐 이 서비스에 남기지 않는다(저장·전송 없음). 진단용으로는 결과와 길이만 적어 둔다.
+     * 결과 status: "ok" 읽음, "open" 메일은 열었으나 본문을 가져오지 못함(웹메일 화면에서 보면 됨),
+     * "editing"·"notfound"·"busy"·"nologin" 은 [openMail]과 같다.
+     */
+    suspend fun readMail(id: String): ReadResult {
+        val item = store.find(id) ?: return ReadResult("notfound")
+        if (prefs.loginAt == null || !WebHolder.exists()) return ReadResult("nologin")
+        return withWeb(ReadResult("busy")) {
+            var opened = false
+            try {
+                val res = openLocked(item)
+                if (res != "ok") return@withWeb ReadResult(res)
+                opened = true
+                var last: JSONObject? = null
+                var lastState = "응답 없음"
+                val until = SystemClock.elapsedRealtime() + READ_WAIT_MS
+                while (SystemClock.elapsedRealtime() < until) {
+                    delay(350)
+                    val o = runCatching { JSONObject(call("extract_mail", item.row.subject) ?: "") }.getOrNull() ?: continue
+                    lastState = o.optString("st")
+                    if (lastState != "ok") { last = null; continue }
+                    val settled = last != null && last.optString("html").length == o.optString("html").length && !o.optBoolean("pending")
+                    last = o
+                    if (settled) break
+                }
+                lastRead = if (last == null) "가져오지 못함($lastState)" else
+                    "읽음 · 방식 ${last.optString("mode")} · 이름표 ${last.optInt("labels")}개 · 본문 글자 ${last.optInt("textLen")} · 그림 ${last.optInt("imgs")} · 틀 ${last.optInt("frames")}" +
+                        (if (last.optBoolean("match")) "" else " · 제목 불일치") + (if (last.optBoolean("cut")) " · 잘림" else "")
+                val o = last ?: return@withWeb ReadResult("open")
+                ReadResult("ok", MailContent(o.optString("from"), o.optString("to"), o.optString("cc"), o.optString("html"), o.optString("base"), o.optBoolean("cut")))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ReadResult(if (opened) "open" else "notfound")
+            }
+        }
+    }
+
+    /**
+     * 앱 읽기 화면의 [답장]·[전달]·[웹메일에서 보기]: 웹메일 화면에 그 메일을 띄우고(이미 떠 있으면 그대로),
+     * 답장·전달이면 그 버튼을 눌러 쓰기 화면을 연다. 쓰는 것과 보내는 것은 사용자가 웹메일 화면에서 직접 한다.
+     * kind: "답장" | "전달" | "check"(웹메일에서 보기 — 누르지 않음)
+     * 결과: "ok", "open" 메일은 띄웠으나 버튼을 찾지 못함, "editing"·"notfound"·"busy"·"nologin".
+     */
+    suspend fun mailAction(id: String, kind: String): String {
+        val item = store.find(id) ?: return "notfound"
+        if (prefs.loginAt == null || !WebHolder.exists()) return "nologin"
+        return withWeb("busy") {
+            var opened = false
+            try {
+                if (editing()) return@withWeb "editing"
+                call("reader_off")
+                var r = jsString(call("mail_action", kind, item.row.subject))
+                if (r == "nomail" || r == "other") {
+                    val res = openLocked(item)
+                    if (res != "ok") return@withWeb res
+                    opened = true
+                    val until = SystemClock.elapsedRealtime() + READ_WAIT_MS
+                    do {
+                        delay(400)
+                        r = jsString(call("mail_action", "check", item.row.subject))
+                    } while (r != "ok" && SystemClock.elapsedRealtime() < until)
+                    if (r == "ok" && kind != "check") { delay(300); r = jsString(call("mail_action", kind, item.row.subject)) }
+                }
+                inboxSetAt = 0L
+                when (r) {
+                    "ok" -> "ok"
+                    "editing" -> "editing"
+                    else -> "open"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (opened) "open" else "notfound"
+            }
         }
     }
 
@@ -810,3 +920,9 @@ class AlarmReceiver : BroadcastReceiver() {
         MailService.instance?.onAlarm()
     }
 }
+
+/** 앱 읽기 화면에 보여 줄 메일 한 통. 화면에 보이는 동안만 메모리에 있고, 저장하거나 밖으로 보내지 않는다. */
+class MailContent(val from: String, val to: String, val cc: String, val html: String, val base: String, val cut: Boolean)
+
+/** [MailService.readMail]의 결과. status 가 "ok" 일 때만 content 가 있다. */
+class ReadResult(val status: String, val content: MailContent? = null)
