@@ -28,8 +28,43 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      # 화면 시험(Robolectric)은 실행할 때 안드로이드 실행 파일(약 150MB)을 Maven Central 에서 받는데,
+      # 요청 제한(429)에 걸리면 시험이 통째로 실패한다. 한 번 받은 것은 캐시하고, 없으면 다른 미러에서도 받아 둔다.
+      - name: Robolectric 실행 파일 캐시
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-instrumented-14-robolectric-10818077-i7
+
+      - name: Robolectric 실행 파일 미리 받기
+        working-directory: ${{ runner.temp }}
+        run: |
+          A=org/robolectric/android-all-instrumented/14-robolectric-10818077-i7
+          F=android-all-instrumented-14-robolectric-10818077-i7
+          D="$HOME/.m2/repository/$A"
+          mkdir -p "$D"
+          BASES="https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2 https://repo.maven.apache.org/maven2"
+          if [ ! -s "$D/$F.jar" ]; then
+            for base in $BASES; do
+              if curl -fsSL --retry 2 --retry-delay 5 -o "$F.jar.part" "$base/$A/$F.jar"; then mv "$F.jar.part" "$D/$F.jar"; echo "받은 곳: $base"; break; fi
+            done
+          fi
+          test -s "$D/$F.jar"
+          # 받은 파일이 Maven Central 의 것과 같은지 확인(확인값을 받을 수 있을 때)
+          for base in $BASES; do
+            if curl -fsSL --retry 2 --retry-delay 5 -o want.sha512 "$base/$A/$F.jar.sha512"; then
+              WANT=$(tr -d ' \n\r' < want.sha512 | cut -c1-128)
+              GOT=$(sha512sum "$D/$F.jar" | cut -d' ' -f1)
+              if [ "$WANT" != "$GOT" ]; then echo "확인값이 다릅니다"; rm -f "$D/$F.jar"; exit 1; fi
+              echo "확인값 일치"; break
+            fi
+          done
+          ls -la "$D"
+
       - name: 단위 테스트
-        run: gradle --no-daemon testDebugUnitTest
+        run: |
+          set -o pipefail
+          gradle --no-daemon testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/test.log"
 
       - name: 서명키 준비
         env:
@@ -53,7 +88,8 @@ jobs:
         run: |
           ARGS=""
           while IFS= read -r line; do [ -n "$line" ] && ARGS="$ARGS -P$line"; done < "$RUNNER_TEMP/sign.properties"
-          gradle --no-daemon assembleRelease $ARGS
+          set -o pipefail
+          gradle --no-daemon assembleRelease $ARGS 2>&1 | tee "$RUNNER_TEMP/build.log"
           VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk "out/WebmailNotifier-$VER.apk"
@@ -75,3 +111,36 @@ jobs:
           git add -A
           git commit -q -m "APK $VER from ${GITHUB_REF_NAME}@${GITHUB_SHA::7}"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" android-builds
+
+      - name: 실패 기록을 android-build-logs 브랜치에 올리기(이력 1개만 유지)
+        if: failure()
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p logs && cd logs
+          cp "$RUNNER_TEMP"/test.log . 2>/dev/null || true
+          # 서명 비밀값을 쓰는 빌드의 기록은 올리지 않는다
+          if [ -z "$KEYSTORE_PASSWORD" ]; then cp "$RUNNER_TEMP"/build.log . 2>/dev/null || true; fi
+          cp -r ../app/build/test-results . 2>/dev/null || true
+          git init -q -b android-build-logs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Build logs from ${GITHUB_REF_NAME}@${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" android-build-logs
+
+  # 웹메일 화면에서 실행하는 스크립트를 크롬 엔진에서 시험(APK 빌드와 따로 돈다)
+  page-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: 스크립트 시험
+        working-directory: android/tests/js
+        run: |
+          npm init -y > /dev/null
+          npm install --no-save playwright > /dev/null
+          npx playwright install --with-deps chromium > /dev/null
+          node run.js

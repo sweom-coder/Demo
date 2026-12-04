@@ -1,0 +1,10 @@
+<html><head><style>
+body{margin:0;font-size:12px} #side{float:left;width:200px} #view{margin-left:210px}
+</style></head><body><div id="wrap">
+<div id="side"><ul><li><a>받은메일함</a></li><li><a>보낸메일함</a></li><li><a>휴지통</a></li></ul></div>
+<div id="view">
+<div class="btns"><button onclick="log.push('reply')">답장</button><button onclick="log.push('forward')">전달</button><button onclick="log.push('delete')">삭제</button></div>
+<h3>12월 정기회의 안내</h3>
+<dl class="head"><dt>보낸사람 :</dt><dd>홍길동 &lt;hong@example.go.kr&gt;</dd><dt>받는사람 :</dt><dd>엄성욱 &lt;s@example.or.kr&gt;</dd><dt>보낸날짜 :</dt><dd>2026-12-03 09:10</dd></dl>
+<iframe id="body" style="width:100%;height:300px;border:0" srcdoc="<html><head><style>.t{color:#036}</style><script>parent.log.push('ran')</script></head><body style='font-family:Gulim;font-size:10pt'><p class='t'>회의는 12월 10일 오전 10시입니다.</p><p>보낸사람 : 본문 안의 글자</p><img src='https://mail.example.or.kr/a.png'></body></html>"></iframe>
+</div></div><script>var log = [];</script></body></html>

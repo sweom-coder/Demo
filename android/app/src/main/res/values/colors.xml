@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bar">#1F4E8C</color>
+    <color name="bar">#1F3864</color>
     <color name="bar_text">#FFFFFF</color>
-    <color name="icon_bg">#1F4E8C</color>
+    <color name="icon_bg">#1F3864</color>
 </resources>

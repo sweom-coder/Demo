@@ -53,7 +53,11 @@ object MailAnalyzer {
     private fun isNonFolder(name: String) =
         name.lowercase() in nonFolderLines || name.replace(" ", "").lowercase() in nonFolderLines
 
-    private val inboxHeader = Regex("""받은\s*(메일|편지)함\s*\d*\s*/\s*[\d,]+\s*통""")
+    private val inboxHeader = Regex("""받은\s*(메일|편지)함\s*\d*\s*/\s*([\d,]+)\s*통""")
+
+    /** 받은메일함 목록 머리글의 전체 통수("받은메일함 33/1077통" → 1077). 머리글이 없으면 null. */
+    fun inboxTotal(page: PageSnapshot): Int? =
+        inboxHeader.find(haystack(page))?.groupValues?.get(2)?.replace(",", "")?.toIntOrNull()
 
     /** 지금 화면의 메일 목록이 받은메일함인지(목록 머리글 "받은메일함 33/1077통" 꼴). */
     fun inboxListShown(page: PageSnapshot): Boolean = inboxHeader.containsMatchIn(haystack(page))
@@ -62,6 +66,20 @@ object MailAnalyzer {
     fun inboxListFrame(page: PageSnapshot): FrameRange? {
         val hay = haystack(page)
         return page.frames?.lastOrNull { it.path.isNotEmpty() && inboxHeader.containsMatchIn(slice(hay, it)) }
+    }
+
+    private val listHeader = Regex("""(?m)^[^\S\n]*([^\n/]{1,40}?)[^\S\n]*\d*[^\S\n]*/[^\S\n]*[\d,]+[^\S\n]*통""")
+
+    /**
+     * 지금 화면의 메일 목록이 그 메일함의 것인지. 목록 머리글("국토부 2/15통" 꼴)의 이름으로 가린다.
+     * true 맞음, false 다른 메일함, null 머리글을 찾지 못해 알 수 없음.
+     */
+    fun folderListShown(page: PageSnapshot, folderName: String): Boolean? {
+        val want = Home.folderLabel(folderName).filter { !it.isWhitespace() }
+        if (want.isEmpty()) return null
+        val names = listHeader.findAll(haystack(page)).map { m -> m.groupValues[1].filter { !it.isWhitespace() } }.filter { it.isNotEmpty() }.toList()
+        if (names.isEmpty()) return null
+        return names.any { it == want || it.endsWith(want) }
     }
 
     /** 웹메일의 메일함 화면인지(메일함 영역이 보이거나 받은/보낸 메일함 글자가 있음). */
@@ -282,24 +300,6 @@ object MailAnalyzer {
         findCandidates(page).firstOrNull {
             it.framePath != "" && (it.label.startsWith("받은메일함") || it.label.startsWith("받은편지함"))
         }
-
-    /**
-     * 지정한 하위 프레임만 새로고침하는 스크립트. 최상위 문서는 절대 새로고침하지 않으며(강제 로그아웃 방지),
-     * 프레임이 그 사이 다른 화면으로 바뀌었거나 메일 작성 편집기가 열려 있으면 건드리지 않는다.
-     */
-    fun buildReloadFrameJs(framePath: String, expectedPathname: String): String =
-        "(function(p,u){" +
-            "if(!p)return false;var w=window,parts=p.split('.');" +
-            "for(var i=0;i<parts.length;i++){w=w.frames[+parts[i]];if(!w)return false;}" +
-            "if(w===window)return false;" +
-            "function editing(x,d){try{var doc=x.document;" +
-            "if(doc.designMode==='on'||(doc.body&&doc.body.isContentEditable))return true;" +
-            "var t=doc.querySelectorAll('textarea,[contenteditable=\"\"],[contenteditable=true]');" +
-            "for(var k=0;k<t.length;k++){var r=t[k].getBoundingClientRect();if(r.width>0&&r.height>0)return true;}" +
-            "if(d<4)for(var j=0;j<x.frames.length;j++)if(editing(x.frames[j],d+1))return true;" +
-            "}catch(e){}return false;}" +
-            "try{if(u&&w.location.pathname!==u)return false;if(editing(w,0))return 'editing';w.location.reload();return true;}catch(e){return false;}" +
-            "})(" + JSONObject.quote(framePath) + "," + JSONObject.quote(expectedPathname) + ")"
 
     private fun shorten(s: String, max: Int) = if (s.length <= max) s else s.substring(0, max) + "…"
 }
