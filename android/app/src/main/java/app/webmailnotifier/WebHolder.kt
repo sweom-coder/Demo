@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JsResult
+import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -26,6 +27,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import app.webmailnotifier.core.FileNames
 import app.webmailnotifier.core.Rules
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.lang.ref.WeakReference
@@ -179,7 +181,15 @@ object WebHolder {
         w.webViewClient = MainClient(prefs)
         w.webChromeClient = Chrome(prefs)
         w.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            download(w.context, url, userAgent, contentDisposition, mimeType)
+            // 방금 누른 첨부 링크 글자를 먼저 읽어(파일명 마지막 대안) 받은 뒤 저장한다
+            try {
+                w.evaluateJavascript(Js.get(w.context, "active_link")) { r ->
+                    val link = runCatching { org.json.JSONArray("[$r]").optString(0) }.getOrNull()
+                    download(w.context, url, userAgent, contentDisposition, mimeType, link)
+                }
+            } catch (_: Exception) {
+                download(w.context, url, userAgent, contentDisposition, mimeType, null)
+            }
         }
     }
 
@@ -192,11 +202,22 @@ object WebHolder {
         }
     }
 
-    private fun download(ctx: Context, url: String, ua: String, cd: String?, mime: String?) {
+    private fun download(ctx: Context, url: String, ua: String, cd: String?, mime: String?, linkText: String?) {
         try {
-            val name = URLUtil.guessFileName(url, cd, mime)
+            // 한글 파일명을 직접 풀어 정한다(기본 추측은 octet-stream 이면 '.bin' 을 붙임)
+            var name = FileNames.choose(url, cd, linkText)
+            val generic = mime.isNullOrBlank() || mime.equals("application/octet-stream", true) ||
+                mime.equals("application/x-msdownload", true) || mime.equals("application/force-download", true)
+            if (!FileNames.hasExt(name)) {
+                // 이름에 확장자가 없으면 파일 종류에서, 그것도 모르면 기본 추측을 따른다
+                val e = if (!generic) MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) else null
+                name = if (e != null) "$name.$e" else FileNames.sanitize(URLUtil.guessFileName(url, cd, mime))
+            }
+            // 파일 종류가 막연하면 확장자로 정해, 받은 뒤 바로 열 수 있게(pptx → 파워포인트 등)
+            val realMime = if (generic) MimeTypeMap.getSingleton().getMimeTypeFromExtension(FileNames.ext(name)) ?: mime else mime
             val req = DownloadManager.Request(Uri.parse(url))
-                .setMimeType(mime)
+                .setMimeType(realMime)
+                .setTitle(name)
                 .addRequestHeader("User-Agent", ua)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
