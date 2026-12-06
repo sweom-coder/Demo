@@ -1,0 +1,9 @@
+<html><body><script>window.log = []; window.WnLogin = { note: function(a, b, c){ log.push(a + '/' + b + '/' + c.split('|').slice(1).join('|')); } };</script>
+<form id=f onsubmit="return false">
+<input type=hidden name=token value=x>
+<input type=text name=userid id=userid>
+<input type=password name=passwd id=passwd>
+<input type=checkbox name=saveid>
+<button type=submit id=go>로그인</button>
+</form>
+</body></html>

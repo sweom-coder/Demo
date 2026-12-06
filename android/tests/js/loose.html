@@ -1,0 +1,15 @@
+<html><body><script>window.log = [];</script>
+<!-- 크기 칸이 없고 머리글에 '통'이 없는 목록, 누르는 곳이 이름 글자(span)인 메일함 목록 -->
+<div id=left><ul>
+<li><span onclick="log.push('folder:inbox')">받은메일함</span> <b>2</b></li>
+<li><span onclick="log.push('folder:sent')">보낸메일함</span></li>
+<li><span onmousedown="log.push('folder:molit')">1 국토부</span></li>
+</ul></div>
+<textarea style="position:absolute;left:-10px;top:0;width:1px;height:1px"></textarea>
+<iframe id=hiddenEditor style="display:none" srcdoc="<body contenteditable=true>편집기</body>"></iframe>
+<div class=hd>받은메일함 [2/15]</div>
+<ul class=list>
+<li><input type=checkbox><span class=from style="font-weight:bold">홍길동</span><a class=subj href="#" onclick="log.push('open:1');return false" style="font-weight:bold">고시 개정(안) 검토 요청</a><span class=date>오늘 09:35</span></li>
+<li><input type=checkbox><span class=from>김정기</span><a class=subj href="#" onclick="log.push('open:2');return false">4차 정기회의 안내</a><span class=date>2026/12/01 15:07</span></li>
+</ul>
+</body></html>

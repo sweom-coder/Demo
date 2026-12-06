@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JsResult
+import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -26,6 +27,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import app.webmailnotifier.core.FileNames
 import app.webmailnotifier.core.Rules
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.lang.ref.WeakReference
@@ -44,6 +46,15 @@ object WebHolder {
 
     /** 화면이 사용자 눈앞에 있는지(메일 작성 중일 수 있으므로 자동 새로고침을 피함). */
     @Volatile var activityResumed = false
+    /** 앱 화면에서 [웹메일] 탭이 보이는 중인지(홈 목록 화면이면 false). */
+    @Volatile var webTabVisible = false
+    /** 열려 있는 웹메일 팝업 창(메일 쓰기 등) 수. */
+    @Volatile var openPopups = 0
+    /** 사용자가 웹메일 화면(탭이나 팝업)을 보고 있는지 — 이때는 자동으로 새로고침하거나 누르지 않는다. */
+    val userOnWeb: Boolean get() = activityResumed && (webTabVisible || openPopups > 0)
+    /** 사용자가 웹메일 화면을 마지막으로 보던 시각(들어갈 때·나올 때 찍는다). 그 뒤로는 화면이 그대로라고 볼 수 있다. */
+    @Volatile var lastWebUseAt = 0L
+    fun markWebUse() { lastWebUseAt = System.currentTimeMillis() }
     @Volatile var loggingOut = false
     @Volatile var topNavFailed = false
     @Volatile var lastPageFinishedAt = 0L
@@ -67,6 +78,8 @@ object WebHolder {
         ctxWrapper = wrapper
         val w = WebView(wrapper)
         configure(w, Prefs(context))
+        // 로그인 화면에서 입력한 아이디·비밀번호를 앱이 받는 통로(받기만 하고 내주지 않는다). 팝업 창에는 달지 않는다.
+        w.addJavascriptInterface(LoginBridge, "WnLogin")
         web = w
         return w
     }
@@ -152,12 +165,13 @@ object WebHolder {
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         @Suppress("DEPRECATION")
         s.saveFormData = false
+        s.textZoom = prefs.textZoom.coerceIn(WebTools.TEXT_MIN, WebTools.TEXT_MAX)
         if (prefs.desktopMode) {
             s.userAgentString = desktopUserAgent(WebSettings.getDefaultUserAgent(w.context))
             s.useWideViewPort = true
             s.loadWithOverviewMode = true
         }
-        // 비밀번호 관리자·자동완성이 아이디/비밀번호를 저장하지 않도록
+        // 휴대폰의 비밀번호 관리자·자동완성(구글·삼성 계정 등 앱 밖)에는 아이디/비밀번호가 저장되지 않도록
         w.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         w.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         CookieManager.getInstance().setAcceptCookie(true)
@@ -167,7 +181,15 @@ object WebHolder {
         w.webViewClient = MainClient(prefs)
         w.webChromeClient = Chrome(prefs)
         w.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            download(w.context, url, userAgent, contentDisposition, mimeType)
+            // 방금 누른 첨부 링크 글자를 먼저 읽어(파일명 마지막 대안) 받은 뒤 저장한다
+            try {
+                w.evaluateJavascript(Js.get(w.context, "active_link")) { r ->
+                    val link = runCatching { org.json.JSONArray("[$r]").optString(0) }.getOrNull()
+                    download(w.context, url, userAgent, contentDisposition, mimeType, link)
+                }
+            } catch (_: Exception) {
+                download(w.context, url, userAgent, contentDisposition, mimeType, null)
+            }
         }
     }
 
@@ -180,11 +202,22 @@ object WebHolder {
         }
     }
 
-    private fun download(ctx: Context, url: String, ua: String, cd: String?, mime: String?) {
+    private fun download(ctx: Context, url: String, ua: String, cd: String?, mime: String?, linkText: String?) {
         try {
-            val name = URLUtil.guessFileName(url, cd, mime)
+            // 한글 파일명을 직접 풀어 정한다(기본 추측은 octet-stream 이면 '.bin' 을 붙임)
+            var name = FileNames.choose(url, cd, linkText)
+            val generic = mime.isNullOrBlank() || mime.equals("application/octet-stream", true) ||
+                mime.equals("application/x-msdownload", true) || mime.equals("application/force-download", true)
+            if (!FileNames.hasExt(name)) {
+                // 이름에 확장자가 없으면 파일 종류에서, 그것도 모르면 기본 추측을 따른다
+                val e = if (!generic) MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) else null
+                name = if (e != null) "$name.$e" else FileNames.sanitize(URLUtil.guessFileName(url, cd, mime))
+            }
+            // 파일 종류가 막연하면 확장자로 정해, 받은 뒤 바로 열 수 있게(pptx → 파워포인트 등)
+            val realMime = if (generic) MimeTypeMap.getSingleton().getMimeTypeFromExtension(FileNames.ext(name)) ?: mime else mime
             val req = DownloadManager.Request(Uri.parse(url))
-                .setMimeType(mime)
+                .setMimeType(realMime)
+                .setTitle(name)
                 .addRequestHeader("User-Agent", ua)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
@@ -238,6 +271,20 @@ object WebHolder {
                 onWebViewLost?.invoke()
             }
             return true
+        }
+    }
+
+    /** 팝업 창 닫기. 글을 쓰는 중이면(편집기가 열려 있으면) 실수로 닫지 않도록 한 번 묻는다. */
+    private fun closePopup(a: Activity, popup: WebView, dialog: Dialog) {
+        try {
+            popup.evaluateJavascript(Js.call(a, "editing")) { r ->
+                if (r != "true" || a.isFinishing || a.isDestroyed) { dialog.dismiss(); return@evaluateJavascript }
+                AlertDialog.Builder(a).setMessage("작성 중인 내용이 있을 수 있습니다. 이 창을 닫을까요?")
+                    .setPositiveButton("닫기") { _, _ -> dialog.dismiss() }
+                    .setNegativeButton("계속 쓰기", null).show()
+            }
+        } catch (_: Exception) {
+            dialog.dismiss()
         }
     }
 
@@ -309,15 +356,27 @@ object WebHolder {
                 override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message) =
                     this@Chrome.onCreateWindow(view, isDialog, isUserGesture, resultMsg)
             }
-            val frame = android.widget.FrameLayout(a).apply {
+            // 팝업(메일 쓰기·답장·전달 등)에도 맞춤 보기 도구 줄을 붙인다
+            val frame = android.widget.LinearLayout(a).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
                 fitsSystemWindows = true
-                addView(popup, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                addView(WebTools.bar(a, prefs, closeLabel = "닫기", onClose = { closePopup(a, popup, dialog) }) { popup },
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                addView(popup, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             }
             dialog.setContentView(frame)
-            dialog.setOnDismissListener { popup.destroy() }
+            if (prefs.secureScreen) dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            openPopups++
+            markWebUse()
+            dialog.setOnDismissListener {
+                openPopups = (openPopups - 1).coerceAtLeast(0)
+                markWebUse()
+                popup.destroy()
+            }
             dialog.setOnKeyListener { d, keyCode, event ->
                 if (keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) {
-                    if (popup.canGoBack()) popup.goBack() else d.dismiss()
+                    if (popup.canGoBack()) popup.goBack() else closePopup(a, popup, dialog)
                     true
                 } else false
             }

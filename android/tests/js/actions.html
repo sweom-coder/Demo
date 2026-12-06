@@ -1,0 +1,17 @@
+<html><body><script>window.log = [];</script>
+<table><tr><td>
+<ul id=tree>
+<li><a href="#" onclick="log.push('folder:inbox');return false">받은메일함 <b>34</b></a></li>
+<li><a href="#" onclick="log.push('folder:sent');return false">보낸메일함</a></li>
+<li onclick="log.push('folder:molit')"><span>- 1 국토부</span> <em>2</em></li>
+<li><a href="#" onclick="log.push('folder:molit-reply');return false">국토부 회신</a></li>
+<li><a href="#" onclick="log.push('folder:csms');return false"><span>CSMS 심사</span><span>(3)</span></a></li>
+<li>메일 사용량 120.5MB / 1GB</li></ul>
+</td><td>
+<div>받은메일함 34 / 1077통</div>
+<table><tr><th></th><th>보낸 사람</th><th>제목</th><th>날짜</th><th>크기</th></tr>
+<tr style="font-weight:bold"><td>☆</td><td>홍길동&lt;hong@molit.go.kr&gt;</td><td><a href="#" onclick="log.push('open:1');return false">[첨부] 고시 개정(안) 검토 요청</a> <a href="#" onclick="log.push('delete:1');return false">삭제</a></td><td>09:35</td><td>12.3KB</td></tr>
+<tr onclick="log.push('open:2')"><td>☆</td><td>김정기&lt;jkkim@kotsa.or.kr&gt;</td><td>4차 정기회의 안내 <a href="#" onclick="log.push('delete:2');event.stopPropagation();return false">삭제</a></td><td>2026/12/01 15:07</td><td>328.75KB</td></tr>
+<tr><td>☆</td><td>김정기&lt;jkkim@kotsa.or.kr&gt;</td><td><a href="#" onclick="log.push('open:3');return false"><span>4차 정기회의 안내</span></a> <a href="#" onclick="log.push('delete:3');return false">삭제</a></td><td>2026/11/30 10:00</td><td>1.2MB</td></tr>
+<tr><td>☆</td><td>관리자</td><td><a href="#" onclick="log.push('open:4');return false">삭제</a></td><td>2026/11/29 10:00</td><td>1KB</td></tr>
+</table><div>처음 이전 1 2 3 다음 마지막</div></td></tr></table></body></html>

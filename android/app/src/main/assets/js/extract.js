@@ -22,7 +22,14 @@
   // 들어가기 직전 단계까지만. 같은 문서에 메일함 목록과 메일 목록이 함께 있는 웹메일 대응.
   var tree = null;
   function findTree(d){
-    var bad = /\d+(\.\d+)?\s?(KB|MB)\b|\d{4}[\/.\-]\d{1,2}[\/.\-]\d{1,2}\s+\d{1,2}:\d{2}|처음\s*이전/i;
+    // 메일 목록이 섞였는지: 날짜+시각, 날짜·시각 바로 뒤의 크기, 페이지 번호, 크기 표시 3개 이상
+    // ("메일 사용량 120.5MB / 1GB" 한 줄은 메일 목록으로 보지 않는다). rows_lib.js 의 wnListLike 와 같다.
+    function bad(t){
+      if (/\d{4}[\/.\-]\d{1,2}[\/.\-]\d{1,2}\s+\d{1,2}:\d{2}|처음\s*이전/.test(t)) return true;
+      if (/(\d{1,2}:\d{2}|\d{1,2}[\/.\-]\d{1,2})\s*\d+(\.\d+)?\s?(B|KB|MB|GB)\b/i.test(t)) return true;
+      var m = t.match(/\d+(\.\d+)?\s?(KB|MB)\b/gi);
+      return !!m && m.length >= 3;
+    }
     var els = d.querySelectorAll('a,span,li,td,div,p,label,dt,dd');
     var anchor = null;
     for (var i = 0; i < els.length; i++) {
@@ -32,7 +39,7 @@
     if (!anchor) return '';
     var best = anchor, cur = anchor.parentElement;
     while (cur && cur !== d.documentElement && cur !== d.body) {
-      if (bad.test(cur.innerText || '')) break;
+      if (bad(cur.innerText || '')) break;
       best = cur; cur = cur.parentElement;
     }
     return best.innerText || '';
