@@ -19,6 +19,7 @@ import android.webkit.CookieManager
 import android.webkit.WebStorage
 import app.webmailnotifier.core.CheckResult
 import app.webmailnotifier.core.CheckStatus
+import app.webmailnotifier.core.EventLog
 import app.webmailnotifier.core.Home
 import app.webmailnotifier.core.MailItem
 import app.webmailnotifier.core.MailAnalyzer
@@ -95,6 +96,16 @@ class MailService : Service() {
     /** 연달아 실패하기 시작한 시각과 마지막 실패의 까닭(홈 화면 배너에 보여 준다). */
     private var errorSince = 0L
     private var errorKind = Rules.FailKind.Other
+    /** 마지막으로 정상 확인한 시각과, 마지막으로 주기 처리가 돈 시각(둘 사이가 크게 벌어지면 앱이 멈춰 있었던 것). */
+    private var lastOkAt = 0L
+    private var lastTickAt = 0L
+    /** 이어진 멈춤(밤새 절전 등)을 기록 한 줄로 늘려 가기 위한 것: 그 멈춤이 시작된 시각, 마지막으로 멈춤을 본 시각, 남긴 줄. */
+    private var gapFrom = 0L
+    private var gapSeenAt = 0L
+    private var gapLine: String? = null
+    private val hm = DateTimeFormatter.ofPattern("HH:mm")
+    private fun hm(ms: Long): String = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).format(hm)
+    private fun logEvent(text: String) = Background.log(this, text)
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     /** 까닭을 붙인 확인 실패. */
@@ -142,10 +153,13 @@ class MailService : Service() {
         startInForeground()
         WebHolder.onPageFinished = { scope.launch { detectLogin() } }
         WebHolder.onWebViewLost = {
+            logEvent("웹메일 화면이 닫힘(메모리 부족 등으로 시스템이 종료) · 로그인이 끊김")
             markLoggedOut()
             Notifications.alert(this, "로그인이 필요합니다", "휴대폰 메모리 부족 등으로 웹메일 화면이 닫혔습니다. 앱을 열어 다시 로그인해 주세요.")
             updateStatus()
         }
+        logEvent("확인 서비스 시작" + (if (WebHolder.exists()) "" else "(앱 화면 없이: 시스템이 앱을 다시 띄움)") +
+            " · 배터리 최적화 " + (if (Background.exempt(this)) "예외" else "대상") + (if (Background.restricted(this)) " · 백그라운드 사용 제한됨" else ""))
         // 화면 없이 다시 시작된 경우(시스템이 앱을 재시작): 웹메일을 열어 두고 첫 확인에서 '로그인 필요'를 알린다
         if (!WebHolder.exists()) {
             WebHolder.get(this)
@@ -234,6 +248,15 @@ class MailService : Service() {
     }
 
     private fun tick() {
+        // 주기 처리(30초마다, 잠자기 중에는 알람마다)가 확인 간격보다 훨씬 오래 돌지 못했으면 앱이 멈춰 있었던 것 → 기록
+        val nowMs = System.currentTimeMillis()
+        if (lastTickAt > 0 && prefs.loginAt != null && EventLog.stopped(nowMs - lastTickAt, prefs.intervalMin)) {
+            val continued = gapSeenAt == lastTickAt && gapLine != null       // 바로 앞의 주기 처리도 멈춤 끝에 겨우 돈 것이면 이어진 멈춤
+            if (!continued) gapFrom = lastTickAt
+            gapLine = Background.put(this, EventLog.gapText(hm(gapFrom), hm(nowMs), nowMs - gapFrom, Background.exempt(this)), if (continued) gapLine else null)
+            gapSeenAt = nowMs
+        }
+        lastTickAt = nowMs
         tryRecover()
         if (checking || WebHolder.loggingOut) return
         val now = LocalDateTime.now()
@@ -277,6 +300,8 @@ class MailService : Service() {
     }
 
     private fun markLoggedIn() {
+        logEvent("로그인됨")
+        runCatching { CookieManager.getInstance().flush() }     // 시스템이 앱을 다시 띄워도 로그인이 남아 있을 수 있게
         readFailures.clear()
         prefs.loginAt = LocalDateTime.now()
         prefs.sessionExtraHours = 0
@@ -478,14 +503,23 @@ class MailService : Service() {
         prefs.lastStatus = r.message
 
         if (r.status == CheckStatus.Error) {
-            if (errorStreak == 0) errorSince = System.currentTimeMillis()
+            if (errorStreak == 0) {
+                errorSince = System.currentTimeMillis()
+                logEvent(EventLog.failText(failKind) + (if (lastOkAt > 0) " · 마지막 정상 확인 ${hm(lastOkAt)}" else ""))
+            }
             errorKind = failKind
             errorStreak++
             if (errorStreak >= 3 && !prefs.disconnectNotified && !manual) {
-                Notifications.alert(this, "웹메일 연결 끊김", "웹메일에 연결하지 못하고 있습니다. 그동안 새 메일 알림이 오지 않습니다.\n${r.message}")
+                // 인터넷이 없어서 실패했는데 배터리 최적화 대상이면, 절전으로 막힌 것일 수 있으니 고칠 방법을 알려 준다
+                if (failKind == Rules.FailKind.NoNetwork && Background.note(this) != null)
+                    Notifications.alert(this, "화면을 꺼 둔 동안 새 메일 확인이 멈췄습니다",
+                        "휴대폰 절전으로 이 앱의 인터넷이 막혔을 수 있습니다. 앱을 열어 홈 화면의 배터리 안내를 눌러 '제한 없음'으로 바꿔 주세요.")
+                else
+                    Notifications.alert(this, "웹메일 연결 끊김", "웹메일에 연결하지 못하고 있습니다. 그동안 새 메일 알림이 오지 않습니다.\n${r.message}")
                 prefs.disconnectNotified = true
             }
         } else {
+            if (errorStreak > 0) logEvent("다시 확인됨 · ${errorStreak}번 실패, ${(System.currentTimeMillis() - errorSince) / 60_000L}분 동안")
             errorStreak = 0
             if (prefs.disconnectNotified) {
                 prefs.disconnectNotified = false
@@ -495,6 +529,7 @@ class MailService : Service() {
 
         when (r.status) {
             CheckStatus.Ok -> {
+                lastOkAt = System.currentTimeMillis()
                 prefs.sessionNotified = false
                 if (prefs.loginAt == null) markLoggedIn()
                 saveLoginIfPending()
@@ -505,6 +540,8 @@ class MailService : Service() {
                     Notifications.alert(this, "로그인이 필요합니다", "웹메일 로그인이 끊겼습니다. 앱을 열어 다시 로그인해 주세요.")
                     prefs.sessionNotified = true
                 }
+                if (prefs.loginAt != null)
+                    logEvent("웹메일이 로그인 화면으로 바뀜(웹메일 쪽에서 로그인이 끊김)" + (if (lastOkAt > 0) " · 마지막 정상 확인 ${hm(lastOkAt)}" else ""))
                 if (prefs.loginAt != null || !store.isEmpty()) markLoggedOut()
             }
             else -> {}
@@ -908,6 +945,7 @@ class MailService : Service() {
 
     private suspend fun expireSession() {
         val limit = sessionLimit()
+        logEvent("로그인 유지시간(${limit}시간)이 지나 앱이 로그아웃함")
         logout()
         Notifications.alert(this, "로그인 유지시간이 지나 로그아웃했습니다",
             "로그인 유지시간(${limit}시간)이 지나 웹메일에서 로그아웃했습니다. 계속 알림을 받으려면 앱을 열어 다시 로그인하세요.")
@@ -917,6 +955,7 @@ class MailService : Service() {
 
     /** 로그아웃하고 앱 종료(서비스 중지, 웹메일 화면 폐기). */
     suspend fun logoutAndStop() {
+        logEvent("직접 로그아웃하고 끝냄")
         logout()
         WebHolder.destroy()
         Notifications.clearAlert(this)

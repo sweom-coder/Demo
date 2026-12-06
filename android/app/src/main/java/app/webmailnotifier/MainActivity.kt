@@ -72,6 +72,7 @@ class MainActivity : Activity() {
     private lateinit var bannerText: TextView
     private lateinit var bannerButton: TextView
     private lateinit var sessionBar: ProgressBar
+    private lateinit var batteryNote: TextView
     private lateinit var chips: LinearLayout
     private lateinit var unreadSwitch: Switch
     private lateinit var list: ListView
@@ -330,6 +331,16 @@ class MainActivity : Activity() {
         banner.addView(sessionBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(8); rightMargin = dp(4) })
         pane.addView(banner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(12), dp(10), dp(12), dp(2)) })
 
+        // 배터리 설정 안내(최적화 대상이거나 백그라운드 사용이 제한돼 있을 때만 보임). 누르면 고치는 화면을 연다
+        batteryNote = label("", 12.5f, 0xFF7A4B00.toInt()).apply {
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            background = round(0xFFFFF3D6.toInt(), 12)
+            isClickable = true
+            visibility = View.GONE
+            setOnClickListener { Background.openBatterySettings(this@MainActivity) }
+        }
+        pane.addView(batteryNote, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(12), dp(6), dp(12), 0) })
+
         // 메일함 고르기
         chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(12), dp(8), dp(12), dp(4)) }
         pane.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
@@ -416,6 +427,9 @@ class MainActivity : Activity() {
             else -> svc.statusText()
         }
         renderBanner(svc)
+        val note = if (prefs.loginAt != null) Background.note(this) else null
+        batteryNote.text = note ?: ""
+        batteryNote.visibility = if (note != null) View.VISIBLE else View.GONE
         renderChips()
         renderList()
         // 로그인 뒤 첫 목록을 읽어 왔을 때 한 번 안내
@@ -825,7 +839,8 @@ class MainActivity : Activity() {
         m.menu.add(0, 3, 2, "로그인 유지시간 연장")
         m.menu.add(0, 4, 3, "웹메일 처음 화면으로")
         m.menu.add(0, 6, 4, "읽기 진단")
-        m.menu.add(0, 5, 5, "로그아웃 후 종료")
+        m.menu.add(0, 7, 5, "끊김 기록")
+        m.menu.add(0, 5, 6, "로그아웃 후 종료")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> pickFolders()
@@ -834,6 +849,7 @@ class MainActivity : Activity() {
                 4 -> confirm("웹메일 처음 화면으로 갈까요?\n공단 웹메일은 이 경우 로그아웃될 수 있습니다.") { WebHolder.loadHome(this); showTab(home = false) }
                 5 -> confirm("웹메일에서 로그아웃하고 알림을 끝낼까요?\n앱이 들고 있던 메일 목록도 함께 지웁니다.") { logoutAndExit() }
                 6 -> showDiagnosis()
+                7 -> showBackgroundLog()
             }
             true
         }
@@ -920,6 +936,31 @@ class MainActivity : Activity() {
             .setPositiveButton("복사") { _, _ ->
                 getSystemService(android.content.ClipboardManager::class.java)
                     .setPrimaryClip(android.content.ClipData.newPlainText("읽기 진단", report))
+                toast("복사했습니다. 대화창에 붙여 넣어 보내 주세요.")
+            }
+            .setNegativeButton("닫기", null).show()
+    }
+
+    /**
+     * 끊김 기록: 앱을 열지 않은 동안 확인이 언제·왜 멈췄는지와 휴대폰의 배터리 설정 상태를 보여 주고 복사할 수 있게 한다.
+     * 메일 내용은 들어 있지 않으며, 사용자가 직접 복사할 때만 앱 밖으로 나간다.
+     */
+    private fun showBackgroundLog() {
+        val report = runCatching { Background.report(this) }.getOrElse { "기록을 읽는 중 오류: ${it.javaClass.simpleName}" }
+        val view = TextView(this).apply {
+            text = report
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            setTextColor(TEXT)
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("끊김 기록")
+            .setView(android.widget.ScrollView(this).apply { addView(view) })
+            .setPositiveButton("복사") { _, _ ->
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("끊김 기록", report))
                 toast("복사했습니다. 대화창에 붙여 넣어 보내 주세요.")
             }
             .setNegativeButton("닫기", null).show()

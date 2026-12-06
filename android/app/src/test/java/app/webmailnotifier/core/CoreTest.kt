@@ -359,6 +359,29 @@ class CoreTest {
         assertEquals("김정기", noSize.sender); assertEquals("회의 안내", noSize.subject)
     }
 
+    @Test fun event_log_and_battery_note() {
+        var log = ""
+        log = EventLog.add(log, "12/06 09:02", "로그인됨")
+        log = EventLog.add(log, "12/06 14:10 ", "  확인 실패 시작:\n 인터넷 없음 ")
+        assertEquals("12/06 09:02 로그인됨\n12/06 14:10 확인 실패 시작: 인터넷 없음", log)
+        repeat(200) { log = EventLog.add(log, "12/06 15:00", "줄 $it") }
+        assertEquals(EventLog.MAX_LINES, log.split('\n').size)
+        assertTrue(log.endsWith("줄 199") && !log.contains("로그인됨"))
+
+        assertFalse(EventLog.stopped(8 * 60_000L, 5)); assertTrue(EventLog.stopped(8 * 60_000L + 1, 5))
+        assertTrue(EventLog.stopped(5 * 60_000L, 1)); assertFalse(EventLog.stopped(100 * 60_000L, 500))
+        assertEquals("14:05~15:40 95분 동안 확인이 제때 돌지 못함(휴대폰 절전 등) · 배터리 최적화 대상", EventLog.gapText("14:05", "15:40", 95 * 60_000L + 20_000L, false))
+        // 이어진 멈춤은 마지막 줄을 바꿔 한 줄로 늘려 가고, 사이에 다른 기록이 끼면 새 줄로 남긴다
+        var g = EventLog.put("a\nb", "gap1", null)
+        g = EventLog.put(g, "gap2", "gap1"); assertEquals("a\nb\ngap2", g)
+        g = EventLog.put(g, "c", null); g = EventLog.put(g, "gap3", "gap2"); assertEquals("a\nb\ngap2\nc\ngap3", g)
+        assertTrue(EventLog.failText(Rules.FailKind.NoNetwork).contains("인터넷 없음"))
+
+        assertEquals(null, EventLog.batteryNote(exempt = true, restricted = false))
+        assertTrue(EventLog.batteryNote(exempt = false, restricted = false)!!.contains("배터리 최적화 대상"))
+        assertTrue(EventLog.batteryNote(exempt = true, restricted = true)!!.contains("'제한'"))
+    }
+
     @Test fun disconnect_banner_text() {
         assertEquals("웹메일에 다시 연결해 확인하는 중입니다…", Rules.disconnectText(Rules.FailKind.NoNetwork, "16:40", true, true))
         val net = Rules.disconnectText(Rules.FailKind.NoNetwork, "16:40", false, false)

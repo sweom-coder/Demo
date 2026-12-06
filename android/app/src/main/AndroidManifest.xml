@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 휴대폰을 다시 켠 뒤, 로그인해 쓰던 상태였으면 새 메일 확인을 다시 시작한다. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 로그인 유지시간을 늘릴 때의 본인 확인(지문 등). 확인은 안드로이드가 하고 앱은 결과만 받는다. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -51,5 +53,15 @@
         <receiver
             android:name=".AlarmReceiver"
             android:exported="false" />
+
+        <!-- 시스템만 보낼 수 있는 방송(부팅 완료·이 앱의 업데이트 완료)만 받는다. -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

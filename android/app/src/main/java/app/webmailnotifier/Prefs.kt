@@ -110,6 +110,11 @@ class Prefs(context: Context) {
 
     var lastCheckAt: Long by long("lastCheckAt", 0L)
 
+    /** 끊김 기록(언제·왜 확인이 멈췄는지, 한 줄에 하나). 메일 내용은 담지 않는다. */
+    var eventLog: String
+        get() = sp.getString("eventLog", "") ?: ""
+        set(v) = sp.edit().putString("eventLog", v).apply()
+
     var folderCounts: Map<String, Int>
         get() {
             val o = runCatching { JSONObject(sp.getString("folderCounts", "{}")!!) }.getOrElse { JSONObject() }
