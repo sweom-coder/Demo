@@ -1,0 +1,41 @@
+name: Windows EXE
+
+on:
+  push:
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: 메일 수 판독 테스트
+        working-directory: windows/tests/AnalyzerTests
+        run: dotnet run
+
+      - name: 단일 exe 빌드
+        working-directory: windows/WebmailNotifier
+        run: >
+          dotnet publish -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out
+
+      - name: 해시
+        working-directory: windows/WebmailNotifier/out
+        run: Get-FileHash WebmailNotifier.exe -Algorithm SHA256 | Format-List
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WebmailNotifier-exe
+          path: windows/WebmailNotifier/out/WebmailNotifier.exe
