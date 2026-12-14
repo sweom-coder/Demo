@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -39,3 +39,16 @@ jobs:
         with:
           name: WebmailNotifier-exe
           path: windows/WebmailNotifier/out/WebmailNotifier.exe
+
+      - name: 최신 exe를 windows-builds 브랜치에 올리기(이력 1개만 유지)
+        shell: bash
+        working-directory: windows/WebmailNotifier/out
+        run: |
+          VER=$(grep -oP '<Version>\K[^<]+' ../WebmailNotifier.csproj)
+          sha256sum WebmailNotifier.exe > SHA256.txt
+          git init -q -b windows-builds
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add WebmailNotifier.exe SHA256.txt
+          git commit -q -m "EXE $VER from ${GITHUB_REF_NAME}@${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" windows-builds
