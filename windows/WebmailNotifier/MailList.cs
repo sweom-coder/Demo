@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace WebmailNotifier;
 
 /// <summary>메일 목록의 한 줄(보낸 사람·제목·날짜). Unread: 굵게 표시 등 안읽음으로 보이는지.</summary>
-public sealed record MailRow(string Sender, string Subject, string Date, bool Unread)
+public sealed record MailRow(string Sender, string Subject, string Date, bool Unread, string Size = "")
 {
     /// <summary>
     /// 같은 메일인지 가리는 열쇠. 날짜 대신 시:분만 쓴다 — 오늘 온 메일이 "09:35"로 보이다가
@@ -139,11 +139,12 @@ public static class MailList
             if (di < 0) return null;
             date = DateInRe.Match(parts[di]).Value;
         }
+        var size = parts.FirstOrDefault(p => SizeRe.IsMatch(p)) ?? "";
         static bool Meaningful(string p) => p.Length > 1 && !DateCellRe.IsMatch(p) && !DateInRe.IsMatch(p) && !SizeRe.IsMatch(p);   // ☆·아이콘 칸 제외
 
         // 목록 칸 순서(보낸 사람 → 제목 → 날짜)를 따른다: 날짜 바로 앞 칸이 제목, 그 앞이 보낸 사람
         var before = parts.Take(di).Where(Meaningful).ToList();
-        if (before.Count >= 2) return new MailRow(before[^2], before[^1], date, unread);
+        if (before.Count >= 2) return new MailRow(before[^2], before[^1], date, unread, size);
 
         // 칸 순서가 다른 목록: 날짜 외 칸 중 가장 긴 것을 제목으로
         var rest = parts.Where(Meaningful).ToList();
@@ -151,7 +152,7 @@ public static class MailList
         int si = 0;
         for (int i = 1; i < rest.Count; i++) if (rest[i].Length > rest[si].Length) si = i;
         var sender = si > 0 ? rest[si - 1] : (rest.Count > 1 ? rest[1] : "");
-        return new MailRow(sender, rest[si], date, unread);
+        return new MailRow(sender, rest[si], date, unread, size);
     }
 
     private static string Clean(string s)
@@ -170,6 +171,16 @@ public static class MailList
         var unseen = rows.Where(r => !seenKeys.Contains(r.Key)).ToList();
         var preferred = unseen.Where(r => r.Unread).ToList();
         return (preferred.Count > 0 ? preferred : unseen).Take(Math.Min(increase, 5)).ToList();
+    }
+
+    /// <summary>
+    /// 처음 보는 메일 줄 전부(메일 기록용 — 알림용 FindNew 의 5통 제한과 별개).
+    /// 기준이 아직 없으면(처음 실행·버전업 직후) 이미 와 있던 메일이 한꺼번에 적히지 않도록 빈 목록.
+    /// </summary>
+    public static List<MailRow> FindUnseen(IReadOnlyList<MailRow> rows, ICollection<string> seenKeys)
+    {
+        if (seenKeys.Count == 0) return new List<MailRow>();
+        return rows.Where(r => !seenKeys.Contains(r.Key)).GroupBy(r => r.Key).Select(g => g.First()).ToList();
     }
 
     /// <summary>본 메일 기록 갱신(최근 300개만 유지).</summary>

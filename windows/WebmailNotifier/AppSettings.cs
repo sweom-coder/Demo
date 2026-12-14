@@ -57,6 +57,19 @@ public sealed class AppSettings
     /// <summary>연결 끊김 알림을 이미 보냈는지(다시 연결되면 해제).</summary>
     public bool DisconnectNotified { get; set; }
 
+    // ── Claude 할 일 정리용 메일 기록 (v0.6.2, 기본 꺼짐) ──
+    /// <summary>받은메일함에서 처음 본 메일의 보낸 사람·제목·시각·크기를 PC 폴더에 기록(메일을 열지 않음, 외부 전송 없음).</summary>
+    public bool MailLogEnabled { get; set; }
+    /// <summary>기록 폴더. 비우면 기본(%USERPROFILE%\ClaudeAI\200. 메일어플\메일기록).</summary>
+    public string MailLogDir { get; set; } = "";
+    /// <summary>보관 일수(1~90, 기본 14). 지난 파일은 자동 삭제.</summary>
+    public int MailLogKeepDays { get; set; } = 14;
+    /// <summary>보낸 사람 주소는 @도메인만 기록.</summary>
+    public bool MailLogAddrDomainOnly { get; set; } = true;
+    [JsonIgnore] public string MailLogPath => string.IsNullOrWhiteSpace(MailLogDir) ? MailLog.DefaultDir : MailLogDir.Trim();
+    public string LastMailLogError { get; set; } = "";
+    public DateTime? LastMailLogPrune { get; set; }
+
     // ── 상태 ──
     public DateTime? LoginAt { get; set; }
     public int LastCount { get; set; } = -1;

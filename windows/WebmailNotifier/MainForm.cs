@@ -52,6 +52,7 @@ public sealed class MainForm : Form
         menu.Items.Add("열기", null, (_, _) => ShowMain());
         menu.Items.Add("지금 확인", null, (_, _) => _ = RunCheckAsync(manual: true));
         menu.Items.Add("설정", null, (_, _) => { ShowMain(); OpenSettings(); });
+        menu.Items.Add("메일 기록 폴더 열기", null, (_, _) => OpenMailLogFolder());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("종료 (로그아웃)", null, (_, _) => ExitApp());
         _tray.ContextMenuStrip = menu;
@@ -90,6 +91,22 @@ public sealed class MainForm : Form
             if (e.IsAvailable && IsHandleCreated) BeginInvoke(() => { _lastRecover = DateTime.MinValue; TryRecover(); });
         };
         UpdateStatus();
+    }
+
+    private void OpenMailLogFolder()
+    {
+        if (!_s.MailLogEnabled && !Directory.Exists(_s.MailLogPath))
+        {
+            MessageBox.Show(this, "메일 기록이 꺼져 있습니다. [설정] → 'Claude 할 일 정리용 메일 기록'에서 켤 수 있습니다.", "메일 기록",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        try
+        {
+            Directory.CreateDirectory(_s.MailLogPath);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{_s.MailLogPath}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "메일 기록 폴더", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     }
 
     private static ToolStripButton Btn(string text, Action onClick)
@@ -387,6 +404,31 @@ public sealed class MainForm : Form
                 r.Status == CheckStatus.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
 
+    /// <summary>
+    /// Claude 할 일 정리용 메일 기록(설정에서 켰을 때만). 처음 보는 받은메일함 줄의 보낸 사람·제목·시각·크기만
+    /// PC 폴더에 덧붙인다. 실패해도 알림 동작에는 영향 없이 상태줄에만 표시.
+    /// </summary>
+    private void WriteMailLog(List<MailRow> unseen)
+    {
+        if (!_s.MailLogEnabled) return;
+        try
+        {
+            var dir = _s.MailLogPath;
+            var today = DateTime.Today;
+            if (_s.LastMailLogPrune?.Date != today)
+            {
+                MailLog.Prune(dir, today, _s.MailLogKeepDays);
+                _s.LastMailLogPrune = DateTime.Now;
+            }
+            if (unseen.Count > 0) MailLog.Append(dir, unseen, DateTimeOffset.Now, "받은메일함", _s.MailLogAddrDomainOnly);
+            _s.LastMailLogError = "";
+        }
+        catch (Exception ex)
+        {
+            _s.LastMailLogError = $"{DateTime.Now:MM-dd HH:mm} {ex.Message}";
+        }
+    }
+
     private static async Task<List<MailRow>> ReadRowsAsync(CoreWebView2 core)
     {
         try { return MailList.Parse(await core.ExecuteScriptAsync(MailList.ReadRowsJs)); }
@@ -440,7 +482,9 @@ public sealed class MainForm : Form
         _s.LastCount = r.Count;
 
         // 새로 들어온 메일 줄(처음 보는 줄)을 찾고, 본 목록을 갱신
-        var newMails = MailList.FindNew(rows, new HashSet<string>(_s.SeenMailKeys), inboxIncrease);
+        var seenSet = new HashSet<string>(_s.SeenMailKeys);
+        var newMails = MailList.FindNew(rows, seenSet, inboxIncrease);
+        WriteMailLog(MailList.FindUnseen(rows, seenSet));
         if (rows.Count > 0) _s.SeenMailKeys = MailList.Remember(_s.SeenMailKeys, rows);
 
         foreach (var f in _s.Folders)
@@ -773,6 +817,7 @@ public sealed class MainForm : Form
             parts.Add(_s.KeepAliveAlways ? "로그인 항상 유지" : _keepAlivePaused ? "로그인 유지 멈춤(PC 미사용)" : "로그인 유지 중");
         if (_s.PreventSleep) parts.Add("절전 막는 중");
         if (_s.Folders.Count > 0) parts.Add("알림 메일함: " + (_s.InboxAlerts ? "받은메일함, " : "") + string.Join(", ", _s.Folders.Select(f => f.Name)));
+        if (_s.MailLogEnabled) parts.Add(_s.LastMailLogError.Length == 0 ? "메일 기록 켜짐" : "메일 기록 실패: " + _s.LastMailLogError);
         if (_s.TelegramEnabled) parts.Add(_s.LastPhoneError.Length == 0 ? "휴대폰 알림 켜짐" : "휴대폰 알림 실패: " + _s.LastPhoneError);
         _status.Text = string.Join("   |   ", parts);
     }

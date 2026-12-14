@@ -287,6 +287,62 @@ var ss = new AppSettings { MaxSessionHours = 10, LoginAt = new DateTime(2026, 12
 Check("세션 유지 (17시)", !ss.SessionExpired(new DateTime(2026, 12, 1, 17, 0, 0)));
 Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0, 0)));
 
+// 11. Claude 할 일 정리용 메일 기록 (v0.6.2)
+{
+    var dir = Path.Combine(Path.GetTempPath(), "wn-maillog-" + Guid.NewGuid().ToString("N"));
+    var now = new DateTimeOffset(2026, 12, 14, 9, 37, 5, TimeSpan.FromHours(9));
+    var a1 = new MailRow("김OO <kim@molit.go.kr|대한민국>", "[의견조회] 시행규칙 \"개정안\" 검토\n요청", "09:35", true, "45KB");
+    var a2 = new MailRow("정보보안팀<sec@kotsa.or.kr>", "보안 점검 결과 안내", "09:20", false, "12KB");
+    Check("기록: 끔이면 파일 없음(기록 호출 자체를 안 함)", !Directory.Exists(dir));
+    var seenEmpty = new HashSet<string>();
+    Check("기록: 기준 없음(첫 확인)이면 대상 없음", MailList.FindUnseen(new[] { a1, a2 }, seenEmpty).Count == 0);
+    var seenA = new HashSet<string> { a2.Key };
+    var unseen = MailList.FindUnseen(new[] { a1, a2, a1 }, seenA);
+    Check("기록: 처음 보는 줄만(중복 줄 1개로)", unseen.Count == 1 && unseen[0] == a1);
+    Check("기록: 1줄 적음", MailLog.Append(dir, unseen, now) == 1);
+    var file = MailLog.FileFor(dir, new DateTime(2026, 12, 14));
+    var lines = File.ReadAllLines(file);
+    Check("기록: 날짜별 파일 이름", Path.GetFileName(file) == "mail-2026-12-14.jsonl" && lines.Length == 1);
+    using (var jd = System.Text.Json.JsonDocument.Parse(lines[0]))
+    {
+        var e = jd.RootElement;
+        Check("기록: 항목 값", e.GetProperty("v").GetInt32() == 1 && e.GetProperty("from").GetString() == "김OO" &&
+            e.GetProperty("addr").GetString() == "@molit.go.kr" && e.GetProperty("date").GetString() == "09:35" &&
+            e.GetProperty("unread").GetBoolean() && e.GetProperty("size").GetString() == "45KB" &&
+            e.GetProperty("box").GetString() == "받은메일함" && e.GetProperty("seen").GetString() == "2026-12-14T09:37:05+09:00", lines[0]);
+        Check("기록: 따옴표·줄바꿈 든 제목도 한 줄 JSON", e.GetProperty("subject").GetString() == "[의견조회] 시행규칙 \"개정안\" 검토 요청");
+        Check("기록: 본문·첨부는 null", e.GetProperty("preview").ValueKind == System.Text.Json.JsonValueKind.Null && e.GetProperty("files").ValueKind == System.Text.Json.JsonValueKind.Null);
+        Check("기록: 한글이 그대로(이스케이프 안 됨)", lines[0].Contains("김OO") && !lines[0].Contains("\\u"));
+    }
+    var banned = new[] { "password", "pw", "otp", "token", "cookie", "body" };
+    Check("기록: 인증정보·본문 항목 없음", !banned.Any(b => lines[0].Contains($"\"{b}\"", StringComparison.OrdinalIgnoreCase)), lines[0]);
+    Check("기록: 같은 메일 다시 적지 않음(껐다 켜도)", MailLog.Append(dir, new[] { a1 }, now.AddMinutes(5)) == 0 && File.ReadAllLines(file).Length == 1);
+    var a1Tomorrow = a1 with { Date = "2026/12/14 09:35" };
+    Check("기록: 다음 날 날짜 꼴이 바뀌어도 같은 번호", MailLog.IdOf(a1Tomorrow) == MailLog.IdOf(a1) &&
+        MailLog.Append(dir, new[] { a1Tomorrow }, now.AddDays(1)) == 0);
+    Check("기록: 주소 전체 옵션", MailLog.SplitSender("김OO <kim@molit.go.kr|대한민국>", false).Addr == "kim@molit.go.kr");
+    Check("기록: 주소 없는 보낸 사람", MailLog.SplitSender("국토교통부", true) == ("국토교통부", ""));
+    // 다른 프로그램(Claude)이 읽으려고 열어 둔 상태에서도 덧붙이기
+    using (var reader = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        Check("기록: 읽는 중에도 덧붙이기", MailLog.Append(dir, new[] { a2 }, now) == 1);
+    Check("기록: README 생성", File.Exists(Path.Combine(dir, "README.txt")));
+    // 보관 기간
+    foreach (var d in new[] { 1, 13, 14, 30 }) File.WriteAllText(MailLog.FileFor(dir, new DateTime(2026, 12, 14).AddDays(-d)), "{}\n");
+    File.WriteAllText(Path.Combine(dir, "claude-정리상태.json"), "{}");
+    File.WriteAllText(Path.Combine(dir, "메모.txt"), "x");
+    var pruned = MailLog.Prune(dir, new DateTime(2026, 12, 14), 14);
+    Check("보관: 14일 지난 파일만 삭제(2개)", pruned == 2 && File.Exists(file) &&
+        File.Exists(MailLog.FileFor(dir, new DateTime(2026, 12, 1))) && !File.Exists(MailLog.FileFor(dir, new DateTime(2026, 11, 30))));
+    Check("보관: 정리 표시·다른 파일은 그대로", File.Exists(Path.Combine(dir, "claude-정리상태.json")) && File.Exists(Path.Combine(dir, "메모.txt")));
+    var deleted = MailLog.DeleteAll(dir);
+    Check("모두 지우기: 기록·정리 표시만", deleted == 4 && File.Exists(Path.Combine(dir, "메모.txt")) && File.Exists(Path.Combine(dir, "README.txt")));
+    Check("설정: 기록 기본 꺼짐·14일·도메인만", new AppSettings() is { MailLogEnabled: false, MailLogKeepDays: 14, MailLogAddrDomainOnly: true });
+    Check("설정: 기본 폴더", new AppSettings().MailLogPath.EndsWith(Path.Combine("ClaudeAI", "200. 메일어플", "메일기록")));
+    var parsed = MailList.ParseRow("", new List<string> { "☆", "김OO<kim@molit.go.kr>", "회의 안내", "2026/12/14 09:35", "45KB" }, true);
+    Check("목록: 크기 칸 읽기", parsed?.Size == "45KB" && parsed.Subject == "회의 안내", parsed?.ToString() ?? "null");
+    try { Directory.Delete(dir, true); } catch { }
+}
+
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략
 Console.WriteLine($"\n결과: {pass} 통과, {fail} 실패");
 return fail == 0 ? 0 : 1;

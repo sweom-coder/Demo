@@ -30,6 +30,11 @@ public sealed class SettingsForm : Form
     private readonly ComboBox _tgDetail = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
     private readonly CheckBox _pcDetail = new() { Text = "PC 알림에 보낸 사람·제목 표시 (PC 밖으로 나가지 않음)", AutoSize = true };
 
+    private readonly CheckBox _mlEnabled = new() { Text = "Claude 할 일 정리용 메일 기록 (받은메일함 새 메일의 보낸 사람·제목만, 기본 꺼짐)", AutoSize = true };
+    private readonly TextBox _mlDir = new() { Width = 330 };
+    private readonly NumericUpDown _mlKeep = Num(1, 90);
+    private readonly CheckBox _mlDomain = new() { Text = "보낸 사람 주소는 @도메인만 기록", AutoSize = true };
+
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "WebmailNotifier";
 
@@ -138,6 +143,58 @@ public sealed class SettingsForm : Form
                   "② 휴대폰에서 만든 봇을 찾아 [시작] → ③ [찾기] → ④ [테스트 메시지 보내기]\n" +
                   "※ 보내는 내용은 메일함 이름과 메일 수뿐입니다(보낸 사람·제목·본문 제외)."));
 
+        Full(Section("Claude 할 일 정리용 메일 기록"));
+        var mlPick = new Button { Text = "폴더 고르기", AutoSize = true };
+        mlPick.Click += (_, _) =>
+        {
+            using var d = new FolderBrowserDialog { SelectedPath = Directory.Exists(_mlDir.Text) ? _mlDir.Text : "", ShowNewFolderButton = true };
+            if (d.ShowDialog(this) == DialogResult.OK) _mlDir.Text = d.SelectedPath;
+        };
+        var mlOpen = new Button { Text = "폴더 열기", AutoSize = true };
+        mlOpen.Click += (_, _) =>
+        {
+            try
+            {
+                var dir = MlDir();
+                Directory.CreateDirectory(dir);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        };
+        var mlClear = new Button { Text = "기록 모두 지우기", AutoSize = true };
+        mlClear.Click += (_, _) =>
+        {
+            var dir = MlDir();
+            if (MessageBox.Show(this, $"이 폴더의 메일 기록(mail-*.jsonl)과 Claude 정리 표시 파일을 지웁니다.\n{dir}", "기록 모두 지우기",
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            try
+            {
+                var n = MailLog.DeleteAll(dir);
+                MessageBox.Show(this, $"{n}개 파일을 지웠습니다.", "기록 모두 지우기", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        };
+        _mlEnabled.CheckedChanged += (_, _) =>
+        {
+            if (!_mlEnabled.Checked || _loading) return;
+            var ans = MessageBox.Show(this,
+                "받은메일함에 새로 온 메일의 보낸 사람·제목·시각·크기를 아래 폴더에 기록합니다.\n" +
+                "· 메일을 열지 않고, 본문·첨부·비밀번호·OTP는 기록하지 않습니다.\n" +
+                "· 이 프로그램은 기록을 어디로도 보내지 않습니다.\n" +
+                "· 다만 Claude가 이 파일을 읽으면 그 내용(보낸 사람·제목)은 Anthropic 서버로 전달되어 처리됩니다.\n" +
+                "· 폴더가 OneDrive 등으로 동기화되면 기록이 클라우드에도 올라갑니다.\n\n" +
+                "공단 보안 지침을 확인하셨으면 [확인]을 눌러 켜세요.",
+                "메일 기록 켜기", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
+            if (ans != DialogResult.OK) _mlEnabled.Checked = false;
+        };
+        Full(_mlEnabled);
+        Row("기록 폴더", Inline(_mlDir, mlPick));
+        Row("보관 기간", Inline(_mlKeep, Hint("일 (지난 파일은 자동 삭제)")));
+        Full(_mlDomain);
+        Full(Inline(mlOpen, mlClear));
+        Full(Hint("※ Claude에게 \"메일 할 일 정리해줘\"라고 하면 이 폴더의 기록을 읽어 해야 할 일·회신 필요·기한을 정리합니다.\n" +
+                  "※ 메일함 수만 세는 '따로 알릴 메일함'(국토부 등)의 메일은 기록되지 않습니다."));
+
         Full(Section("실행"));
         Full(_closeToTray);
         Full(_autoStart);
@@ -166,6 +223,10 @@ public sealed class SettingsForm : Form
         LoadValues();
     }
 
+    private bool _loading;
+
+    private string MlDir() => string.IsNullOrWhiteSpace(_mlDir.Text) ? MailLog.DefaultDir : _mlDir.Text.Trim();
+
     private static NumericUpDown Num(int min, int max) => new() { Minimum = min, Maximum = max, Width = 60 };
 
     private static Label Section(string text) => new()
@@ -178,6 +239,11 @@ public sealed class SettingsForm : Form
 
     private void LoadValues()
     {
+        _loading = true;
+        _mlEnabled.Checked = _s.MailLogEnabled;
+        _mlDir.Text = _s.MailLogPath;
+        _mlKeep.Value = Math.Clamp(_s.MailLogKeepDays, 1, 90);
+        _mlDomain.Checked = _s.MailLogAddrDomainOnly;
         _home.Text = _s.HomeUrl;
         _regex.Text = _s.CountRegex;
         _index.Value = Math.Clamp(_s.CountIndex, 0, 50);
@@ -203,6 +269,7 @@ public sealed class SettingsForm : Form
         _tgStatus.Checked = _s.TelegramStatusAlerts;
         _tgDetail.SelectedIndex = Math.Clamp(_s.PhoneDetail, 0, 2);
         _pcDetail.Checked = _s.PcDetail;
+        _loading = false;
     }
 
     private void SaveAndClose()
@@ -251,6 +318,11 @@ public sealed class SettingsForm : Form
         _s.TelegramStatusAlerts = _tgStatus.Checked;
         _s.PhoneDetail = Math.Max(0, _tgDetail.SelectedIndex);
         _s.PcDetail = _pcDetail.Checked;
+        _s.MailLogEnabled = _mlEnabled.Checked;
+        var mlDir = MlDir();
+        _s.MailLogDir = string.Equals(mlDir, MailLog.DefaultDir, StringComparison.OrdinalIgnoreCase) ? "" : mlDir;
+        _s.MailLogKeepDays = (int)_mlKeep.Value;
+        _s.MailLogAddrDomainOnly = _mlDomain.Checked;
         DialogResult = DialogResult.OK;
         Close();
     }
