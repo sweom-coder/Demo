@@ -1,0 +1,54 @@
+name: Windows EXE
+
+on:
+  push:
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: 메일 수 판독 테스트
+        working-directory: windows/tests/AnalyzerTests
+        run: dotnet run
+
+      - name: 단일 exe 빌드
+        working-directory: windows/WebmailNotifier
+        run: >
+          dotnet publish -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out
+
+      - name: 해시
+        working-directory: windows/WebmailNotifier/out
+        run: Get-FileHash WebmailNotifier.exe -Algorithm SHA256 | Format-List
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WebmailNotifier-exe
+          path: windows/WebmailNotifier/out/WebmailNotifier.exe
+
+      - name: 최신 exe를 windows-builds 브랜치에 올리기(이력 1개만 유지)
+        shell: bash
+        working-directory: windows/WebmailNotifier/out
+        run: |
+          VER=$(grep -oP '<Version>\K[^<]+' ../WebmailNotifier.csproj)
+          sha256sum WebmailNotifier.exe > SHA256.txt
+          git init -q -b windows-builds
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add WebmailNotifier.exe SHA256.txt
+          git commit -q -m "EXE $VER from ${GITHUB_REF_NAME}@${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" windows-builds
