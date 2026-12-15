@@ -11,6 +11,7 @@
     <Compile Include="../../WebmailNotifier/Telegram.cs" />
     <Compile Include="../../WebmailNotifier/MailList.cs" />
     <Compile Include="../../WebmailNotifier/MailLog.cs" />
+    <Compile Include="../../WebmailNotifier/GmailAlert.cs" />
     <Compile Include="../../WebmailNotifier/RootTrust.cs" />
     <EmbeddedResource Include="../../WebmailNotifier/Resources/mozilla-roots.pem" />
   </ItemGroup>

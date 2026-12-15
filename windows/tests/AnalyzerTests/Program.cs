@@ -343,6 +343,43 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     try { Directory.Delete(dir, true); } catch { }
 }
 
+// 12. Gmail 알림 (v0.6.3)
+{
+    var g1 = new MailRow("김OO <kim@molit.go.kr|대한민국>", "[의견조회] 시행규칙 개정안 검토 요청", "09:35", true, "45KB");
+    var g2 = new MailRow("정보보안팀<sec@kotsa.or.kr>", "보안 점검 결과 안내", "09:20", false, "12KB");
+    var pend = GmailAlert.AddPending(new List<GmailItem>(), new[] { g1, g2, g1 });
+    Check("Gmail: 대기 목록 중복 제외", pend.Count == 2);
+    var (gs, gb) = GmailAlert.Build(pend, 2, 11, new DateTime(2026, 12, 15, 9, 37, 0));
+    Check("Gmail: 제목 고정 접두어", gs == "[WMN-ALERT] 새 업무메일 2통 · 12/15 09:37", gs);
+    Check("Gmail: 사람용 줄", gb.Contains("• 09:35  김OO (@molit.go.kr) — [의견조회] 시행규칙 개정안 검토 요청") && gb.Contains("(받은메일함 안읽음 11통)"), gb);
+    Check("Gmail: 주소 앞부분 없음", !gb.Contains("kim@") && !gb.Contains("sec@"), gb);
+    var wl = gb.Split('\n').Where(l => l.StartsWith("WMN1 ")).ToList();
+    Check("Gmail: 기계용 줄 2개", wl.Count == 2);
+    using (var jd = System.Text.Json.JsonDocument.Parse(wl[0][5..]))
+        Check("Gmail: 기계용 JSON 값", jd.RootElement.GetProperty("dom").GetString() == "@molit.go.kr" && jd.RootElement.GetProperty("subject").GetString() == "[의견조회] 시행규칙 개정안 검토 요청" &&
+            jd.RootElement.GetProperty("id").GetString() == MailLog.IdOf(g1));
+    var (_, gb1) = GmailAlert.Build(pend, 1, 11, DateTime.Now);
+    Check("Gmail: '보낸 사람만'이면 제목 없음", !gb1.Contains("의견조회") && !gb1.Contains("보안 점검") && gb1.Contains("\"subject\":null"), gb1);
+    var many = Enumerable.Range(0, 13).Select(i => new MailRow($"사람{i}", $"제목{i}", $"09:{i:00}", true)).ToList();
+    var (ms, mb) = GmailAlert.Build(GmailAlert.AddPending(new(), many), 2, -1, DateTime.Now);
+    Check("Gmail: 10통까지 적고 외 N통", ms.Contains("13통") && mb.Contains("외 3통") && mb.Split('\n').Count(l => l.StartsWith("WMN1 ")) == 10 && !mb.Contains("안읽음"), mb);
+    var lots = Enumerable.Range(0, 70).Select(i => new MailRow($"p{i}", $"s{i}", $"{i / 60:00}:{i % 60:00}", true));
+    Check("Gmail: 대기 최대 50", GmailAlert.AddPending(new(), lots).Count == 50);
+    Check("Gmail: 평일 7~20시 안", GmailAlert.InWindow(new DateTime(2026, 12, 15, 9, 0, 0), 7, 20, true));
+    Check("Gmail: 20시는 밖", !GmailAlert.InWindow(new DateTime(2026, 12, 15, 20, 0, 0), 7, 20, true));
+    Check("Gmail: 토요일 밖", !GmailAlert.InWindow(new DateTime(2026, 12, 19, 10, 0, 0), 7, 20, true));
+    Check("Gmail: 평일만 끄면 토요일 안", GmailAlert.InWindow(new DateTime(2026, 12, 19, 10, 0, 0), 7, 20, false));
+    Check("Gmail: 주소 검사", GmailAlert.LooksLikeGmail("me@gmail.com") && !GmailAlert.LooksLikeGmail("me@kotsa.or.kr") && !GmailAlert.LooksLikeGmail("a b@gmail.com"));
+    Check("Gmail: 잘못된 주소는 보내지 않음", GmailAlert.SendAsync("me@kotsa.or.kr", "x", "s", "b").Result.Contains("Gmail 주소"));
+    Check("설정: Gmail 기본 꺼짐·제목 포함·7~20·평일·60", new AppSettings() is { GmailAlertEnabled: false, GmailDetail: 2, GmailStartHour: 7, GmailEndHour: 20, GmailWeekdaysOnly: true, GmailDailyMax: 60 });
+    var gsSet = new AppSettings { GmailPending = pend };
+    var round = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(gsSet))!;
+    Check("설정: 대기 목록 저장·복원", round.GmailPending.Count == 2 && round.GmailPending[0].Subject == pend[0].Subject);
+    // 실제 목록 구조(크기 'K'·'오늘' 날짜)
+    var pr = MailList.ParseRow("", new List<string> { "홍길동", "고시 개정(안)", "삭제", "오늘 09:12", "12K" }, false);
+    Check("목록: '오늘 09:12'·'12K'", pr is { Sender: "홍길동", Subject: "고시 개정(안)", Date: "오늘 09:12", Size: "12K" }, pr?.ToString() ?? "null");
+}
+
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략
 Console.WriteLine($"\n결과: {pass} 통과, {fail} 실패");
 return fail == 0 ? 0 : 1;

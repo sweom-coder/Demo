@@ -35,6 +35,15 @@ public sealed class SettingsForm : Form
     private readonly NumericUpDown _mlKeep = Num(1, 90);
     private readonly CheckBox _mlDomain = new() { Text = "보낸 사람 주소는 @도메인만 기록", AutoSize = true };
 
+    private readonly CheckBox _gmEnabled = new() { Text = "Gmail로 새 메일 요약 보내기 (「메일관련-알림」 채널용, 기본 꺼짐)", AutoSize = true };
+    private readonly TextBox _gmAddr = new() { Width = 260, PlaceholderText = "본인 Gmail (보내는·받는 주소 겸용)" };
+    private readonly TextBox _gmPw = new() { Width = 200, UseSystemPasswordChar = true, PlaceholderText = "앱 비밀번호 16자리" };
+    private readonly ComboBox _gmDetail = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
+    private readonly NumericUpDown _gmStart = Num(0, 24);
+    private readonly NumericUpDown _gmEnd = Num(0, 24);
+    private readonly CheckBox _gmWeekdays = new() { Text = "평일만", AutoSize = true, Padding = new Padding(0, 4, 0, 0) };
+    private readonly NumericUpDown _gmMax = Num(1, 300);
+
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "WebmailNotifier";
 
@@ -195,6 +204,40 @@ public sealed class SettingsForm : Form
         Full(Hint("※ Claude에게 \"메일 할 일 정리해줘\"라고 하면 이 폴더의 기록을 읽어 해야 할 일·회신 필요·기한을 정리합니다.\n" +
                   "※ 메일함 수만 세는 '따로 알릴 메일함'(국토부 등)의 메일은 기록되지 않습니다."));
 
+        Full(Section("Gmail 알림 (할 일 정리 채널용)"));
+        var gmShow = new CheckBox { Text = "보기", AutoSize = true, Padding = new Padding(0, 4, 0, 0) };
+        gmShow.CheckedChanged += (_, _) => _gmPw.UseSystemPasswordChar = !gmShow.Checked;
+        var gmTest = new Button { Text = "시험 발송", AutoSize = true };
+        gmTest.Click += async (_, _) =>
+        {
+            gmTest.Enabled = false;
+            var err = await GmailAlert.SendAsync(_gmAddr.Text, _gmPw.Text, GmailAlert.Tag + " 시험 발송",
+                "업무메일 알리미 Gmail 알림 시험입니다. 이 메일이 보이면 설정이 맞습니다.\n이 메일은 업무메일 알리미가 자동으로 보낸 것입니다.\n");
+            gmTest.Enabled = true;
+            MessageBox.Show(this, err.Length == 0 ? "보냈습니다. Gmail 받은편지함을 확인하세요." : "보내지 못했습니다.\n" + err,
+                "Gmail 시험 발송", MessageBoxButtons.OK, err.Length == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        };
+        _gmEnabled.CheckedChanged += (_, _) =>
+        {
+            if (!_gmEnabled.Checked || _loading) return;
+            var ans = MessageBox.Show(this,
+                "새 업무 메일을 확인할 때마다 보낸 사람 이름·기관 도메인·제목만 담은 메일 한 통을 본인 Gmail로 보냅니다.\n" +
+                "· 메일을 열지 않고, 본문·첨부·받는 사람·주소 앞부분·웹메일 링크는 넣지 않습니다.\n" +
+                "· 보낸 사람·제목이 Google(Gmail) 서버를 거치고, Claude 채널이 읽을 때 Anthropic 서버로도 전달됩니다.\n\n" +
+                "공단 보안 지침을 확인하셨으면 [확인]을 눌러 켜세요.",
+                "Gmail 알림 켜기", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+            if (ans != DialogResult.OK) _gmEnabled.Checked = false;
+        };
+        _gmDetail.Items.AddRange(new object[] { "보낸 사람만", "보낸 사람 + 제목 (기본)" });
+        Full(_gmEnabled);
+        Row("Gmail 주소", _gmAddr);
+        Row("앱 비밀번호", Inline(_gmPw, gmShow, gmTest));
+        Row("알림 내용", _gmDetail);
+        Row("보낼 시간대", Inline(_gmStart, Hint("시 ~"), _gmEnd, Hint("시"), _gmWeekdays));
+        Row("하루 최대", Inline(_gmMax, Hint("통 (이상 동작 방지)")));
+        Full(Hint("※ 앱 비밀번호: Google 계정 → 보안 → 2단계 인증을 켠 뒤 '앱 비밀번호'에서 만듭니다(언제든 폐기 가능).\n" +
+                  "※ 제목은 [WMN-ALERT]로 시작하고 받는 사람은 본인 주소로 고정됩니다. 시간대 밖에 온 메일은 다음 시간대 첫 확인 때 묶어 보냅니다."));
+
         Full(Section("실행"));
         Full(_closeToTray);
         Full(_autoStart);
@@ -244,6 +287,14 @@ public sealed class SettingsForm : Form
         _mlDir.Text = _s.MailLogPath;
         _mlKeep.Value = Math.Clamp(_s.MailLogKeepDays, 1, 90);
         _mlDomain.Checked = _s.MailLogAddrDomainOnly;
+        _gmEnabled.Checked = _s.GmailAlertEnabled;
+        _gmAddr.Text = _s.GmailAddress;
+        _gmPw.Text = SecretStore.Unprotect(_s.GmailAppPasswordProtected);
+        _gmDetail.SelectedIndex = _s.GmailDetail <= 1 ? 0 : 1;
+        _gmStart.Value = Math.Clamp(_s.GmailStartHour, 0, 24);
+        _gmEnd.Value = Math.Clamp(_s.GmailEndHour, 0, 24);
+        _gmWeekdays.Checked = _s.GmailWeekdaysOnly;
+        _gmMax.Value = Math.Clamp(_s.GmailDailyMax, 1, 300);
         _home.Text = _s.HomeUrl;
         _regex.Text = _s.CountRegex;
         _index.Value = Math.Clamp(_s.CountIndex, 0, 50);
@@ -277,6 +328,11 @@ public sealed class SettingsForm : Form
         if (_tgEnabled.Checked && (_tgToken.Text.Trim().Length == 0 || _tgChat.Text.Trim().Length == 0))
         {
             MessageBox.Show(this, "텔레그램 알림을 켜려면 봇 토큰과 Chat ID가 필요합니다.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (_gmEnabled.Checked && (!GmailAlert.LooksLikeGmail(_gmAddr.Text) || _gmPw.Text.Trim().Length == 0))
+        {
+            MessageBox.Show(this, "Gmail 알림을 켜려면 Gmail 주소(@gmail.com)와 앱 비밀번호가 필요합니다.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         if (!MailAnalyzer.IsValidPattern(_regex.Text, out var err))
@@ -323,6 +379,14 @@ public sealed class SettingsForm : Form
         _s.MailLogDir = string.Equals(mlDir, MailLog.DefaultDir, StringComparison.OrdinalIgnoreCase) ? "" : mlDir;
         _s.MailLogKeepDays = (int)_mlKeep.Value;
         _s.MailLogAddrDomainOnly = _mlDomain.Checked;
+        _s.GmailAlertEnabled = _gmEnabled.Checked;
+        _s.GmailAddress = _gmAddr.Text.Trim();
+        _s.GmailAppPasswordProtected = SecretStore.Protect(_gmPw.Text.Replace(" ", "").Trim());
+        _s.GmailDetail = _gmDetail.SelectedIndex == 0 ? 1 : 2;
+        _s.GmailStartHour = (int)_gmStart.Value;
+        _s.GmailEndHour = (int)_gmEnd.Value;
+        _s.GmailWeekdaysOnly = _gmWeekdays.Checked;
+        _s.GmailDailyMax = (int)_gmMax.Value;
         DialogResult = DialogResult.OK;
         Close();
     }

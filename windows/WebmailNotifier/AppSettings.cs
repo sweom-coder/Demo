@@ -70,6 +70,25 @@ public sealed class AppSettings
     public string LastMailLogError { get; set; } = "";
     public DateTime? LastMailLogPrune { get; set; }
 
+    // ── Gmail 알림 (「메일관련-알림」 채널용, v0.6.3, 기본 꺼짐) ──
+    public bool GmailAlertEnabled { get; set; }
+    /// <summary>보내는·받는 주소 겸용(본인 Gmail).</summary>
+    public string GmailAddress { get; set; } = "";
+    /// <summary>Gmail 앱 비밀번호. DPAPI(현재 윈도우 사용자)로 암호화한 값만 저장.</summary>
+    public string GmailAppPasswordProtected { get; set; } = "";
+    /// <summary>1 = 보낸 사람만, 2 = 보낸 사람 + 제목(기본).</summary>
+    public int GmailDetail { get; set; } = 2;
+    public int GmailStartHour { get; set; } = 7;
+    public int GmailEndHour { get; set; } = 20;
+    public bool GmailWeekdaysOnly { get; set; } = true;
+    public int GmailDailyMax { get; set; } = 60;
+    public DateTime? GmailSentDay { get; set; }
+    public int GmailSentToday { get; set; }
+    /// <summary>시간대 밖이거나 발송 실패로 아직 못 보낸 메일(최대 50).</summary>
+    public List<GmailItem> GmailPending { get; set; } = new();
+    public int GmailFailStreak { get; set; }
+    public string LastGmailError { get; set; } = "";
+
     // ── 상태 ──
     public DateTime? LoginAt { get; set; }
     public int LastCount { get; set; } = -1;

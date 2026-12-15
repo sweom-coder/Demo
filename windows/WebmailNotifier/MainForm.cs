@@ -22,6 +22,9 @@ public sealed class MainForm : Form
     private DateTime _lastAttempt = DateTime.MinValue;
     private DateTime _lastKeepAlive = DateTime.MinValue;
     private bool _keepAlivePaused;
+    private bool _inboxShown;            // 이번 확인에서 받은메일함 목록이 화면에 떠 있었는지
+    private bool _rowsMissing;           // 목록은 떠 있는데 메일 줄을 하나도 못 읽음
+    private bool _gmailSending;
     private bool _topNavFailed;          // 최상위 페이지가 연결 오류로 안 열린 상태
     private DateTime _lastRecover = DateTime.MinValue;
     private int _errorStreak;
@@ -335,8 +338,10 @@ public sealed class MainForm : Form
             }
             TryAutoSetup(page);
             r = MailAnalyzer.Analyze(page, _s);
-            // 받은메일함 목록이 화면에 떠 있을 때만 메일 줄(보낸 사람·제목)을 읽는다
-            if (r.Status == CheckStatus.Ok && MailAnalyzer.InboxListShown(page))
+            // 메일 목록 줄(보낸 사람·제목)을 읽는다. 받은메일함 목록인지는 따로 판단(_inboxShown) —
+            // v0.6.2까지는 받은메일함 글자를 못 찾으면 아예 읽지 않아, 실패가 드러나지 않았다.
+            _inboxShown = r.Status == CheckStatus.Ok && MailAnalyzer.InboxListShown(page);
+            if (r.Status == CheckStatus.Ok)
             {
                 rows = await ReadRowsAsync(core);
                 // 숫자는 늘었는데 목록에 아직 새 줄이 안 보이면(목록이 늦게 그려지는 경우) 잠깐 기다렸다 다시 읽는다
@@ -429,6 +434,54 @@ public sealed class MainForm : Form
         }
     }
 
+    /// <summary>
+    /// Gmail 알림(설정에서 켰을 때만): 새 메일을 대기 목록에 넣고, 보낼 시간대이면 한 통으로 묶어 보낸다.
+    /// 실패하면 다음 확인 때 한 번만 다시 보내고, 또 실패하면 그 묶음은 버리고 상태줄·휴대폰 상태 알림으로 알린다.
+    /// </summary>
+    private async void QueueGmail(List<MailRow> unseen, int unreadCount)
+    {
+        if (!_s.GmailAlertEnabled) return;
+        if (unseen.Count > 0) _s.GmailPending = GmailAlert.AddPending(_s.GmailPending, unseen);
+        var now = DateTime.Now;
+        if (_gmailSending || _s.GmailPending.Count == 0) return;
+        if (!GmailAlert.InWindow(now, _s.GmailStartHour, _s.GmailEndHour, _s.GmailWeekdaysOnly)) return;
+        if (_s.GmailSentDay?.Date != now.Date) { _s.GmailSentDay = now.Date; _s.GmailSentToday = 0; }
+        if (_s.GmailSentToday >= Math.Max(1, _s.GmailDailyMax))
+        {
+            _s.LastGmailError = $"{now:MM-dd HH:mm} 오늘 발송 상한({_s.GmailDailyMax}통)에 닿아 멈춤";
+            UpdateStatus();
+            return;
+        }
+        var batch = _s.GmailPending.ToList();
+        var (subject, body) = GmailAlert.Build(batch, _s.GmailDetail, unreadCount, now);
+        _gmailSending = true;
+        string err;
+        try { err = await GmailAlert.SendAsync(_s.GmailAddress, SecretStore.Unprotect(_s.GmailAppPasswordProtected), subject, body); }
+        finally { _gmailSending = false; }
+        if (err.Length == 0)
+        {
+            var sent = new HashSet<string>(batch.Select(b => b.Id));
+            _s.GmailPending = _s.GmailPending.Where(p => !sent.Contains(p.Id)).ToList();
+            _s.GmailSentToday++;
+            _s.GmailFailStreak = 0;
+            _s.LastGmailError = "";
+        }
+        else
+        {
+            _s.GmailFailStreak++;
+            _s.LastGmailError = $"{now:MM-dd HH:mm} {err}";
+            if (_s.GmailFailStreak >= 2)
+            {
+                var sent = new HashSet<string>(batch.Select(b => b.Id));
+                _s.GmailPending = _s.GmailPending.Where(p => !sent.Contains(p.Id)).ToList();
+                _s.GmailFailStreak = 0;
+                SendPhone($"⚠️ 업무메일 알리미: Gmail 알림을 보내지 못했습니다({batch.Count}통 분). PC의 [설정] → Gmail 알림을 확인해 주세요.", isStatus: true);
+            }
+        }
+        _s.Save();
+        UpdateStatus();
+    }
+
     private static async Task<List<MailRow>> ReadRowsAsync(CoreWebView2 core)
     {
         try { return MailList.Parse(await core.ExecuteScriptAsync(MailList.ReadRowsJs)); }
@@ -440,7 +493,9 @@ public sealed class MainForm : Form
     {
         if (page is null) return "";
         if (!MailAnalyzer.InboxListShown(page))
-            return "\n\n[메일 목록 읽기] 받은메일함 목록이 화면에 없어 읽지 않았습니다.";
+            return rows.Count == 0
+                ? "\n\n[메일 목록 읽기] 받은메일함 목록이 화면에 없고, 메일 줄도 읽지 못했습니다."
+                : $"\n\n[메일 목록 읽기] 메일 줄 {rows.Count}개를 읽었지만 '받은메일함 N / M통' 글자를 못 찾아 받은메일함으로 보지 않았습니다(알림·기록·Gmail에 안 씀). 이 창을 캡처해 주세요.";
         if (rows.Count == 0)
             return "\n\n[메일 목록 읽기] 받은메일함 목록에서 메일 줄을 찾지 못했습니다. 새 메일 알림에 보낸 사람·제목이 나오지 않습니다.";
         var sample = rows.Take(3).Select(m =>
@@ -482,10 +537,15 @@ public sealed class MainForm : Form
         _s.LastCount = r.Count;
 
         // 새로 들어온 메일 줄(처음 보는 줄)을 찾고, 본 목록을 갱신
+        // 받은메일함 목록이 아닌 화면(다른 메일함)의 줄은 알림·기록·Gmail에 쓰지 않는다
+        var inboxRows = _inboxShown ? rows : new List<MailRow>();
+        _rowsMissing = _inboxShown && rows.Count == 0;
         var seenSet = new HashSet<string>(_s.SeenMailKeys);
-        var newMails = MailList.FindNew(rows, seenSet, inboxIncrease);
-        WriteMailLog(MailList.FindUnseen(rows, seenSet));
-        if (rows.Count > 0) _s.SeenMailKeys = MailList.Remember(_s.SeenMailKeys, rows);
+        var newMails = MailList.FindNew(inboxRows, seenSet, inboxIncrease);
+        var unseen = MailList.FindUnseen(inboxRows, seenSet);
+        WriteMailLog(unseen);
+        QueueGmail(unseen, r.Count);
+        if (inboxRows.Count > 0) _s.SeenMailKeys = MailList.Remember(_s.SeenMailKeys, inboxRows);
 
         foreach (var f in _s.Folders)
         {
@@ -817,6 +877,10 @@ public sealed class MainForm : Form
             parts.Add(_s.KeepAliveAlways ? "로그인 항상 유지" : _keepAlivePaused ? "로그인 유지 멈춤(PC 미사용)" : "로그인 유지 중");
         if (_s.PreventSleep) parts.Add("절전 막는 중");
         if (_s.Folders.Count > 0) parts.Add("알림 메일함: " + (_s.InboxAlerts ? "받은메일함, " : "") + string.Join(", ", _s.Folders.Select(f => f.Name)));
+        if (_rowsMissing) parts.Add("메일 줄 못 읽음 → [지금 확인] 결과 창을 캡처해 주세요");
+        if (_s.GmailAlertEnabled) parts.Add(_s.LastGmailError.Length == 0
+            ? "Gmail 알림 켜짐" + (_s.GmailPending.Count > 0 ? $"(대기 {_s.GmailPending.Count}통)" : "")
+            : "Gmail 알림 실패: " + _s.LastGmailError);
         if (_s.MailLogEnabled) parts.Add(_s.LastMailLogError.Length == 0 ? "메일 기록 켜짐" : "메일 기록 실패: " + _s.LastMailLogError);
         if (_s.TelegramEnabled) parts.Add(_s.LastPhoneError.Length == 0 ? "휴대폰 알림 켜짐" : "휴대폰 알림 실패: " + _s.LastPhoneError);
         _status.Text = string.Join("   |   ", parts);
