@@ -28,6 +28,8 @@ public sealed class MainForm : Form
     private bool _topNavFailed;          // 최상위 페이지가 연결 오류로 안 열린 상태
     private DateTime _lastRecover = DateTime.MinValue;
     private int _errorStreak;
+    private DateTime _errorSince;
+    private DateTime? _lastOkAt;
     private Icon? _trayIcon;
 
     public MainForm(bool startHidden)
@@ -56,6 +58,7 @@ public sealed class MainForm : Form
         menu.Items.Add("지금 확인", null, (_, _) => _ = RunCheckAsync(manual: true));
         menu.Items.Add("설정", null, (_, _) => { ShowMain(); OpenSettings(); });
         menu.Items.Add("메일 기록 폴더 열기", null, (_, _) => OpenMailLogFolder());
+        menu.Items.Add("끊김 기록 보기", null, (_, _) => ShowDisconnectLog());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("종료 (로그아웃)", null, (_, _) => ExitApp());
         _tray.ContextMenuStrip = menu;
@@ -94,6 +97,14 @@ public sealed class MainForm : Form
             if (e.IsAvailable && IsHandleCreated) BeginInvoke(() => { _lastRecover = DateTime.MinValue; TryRecover(); });
         };
         UpdateStatus();
+    }
+
+    private void ShowDisconnectLog()
+    {
+        var text = DisconnectLog.ReadRecent();
+        try { Clipboard.SetText(text); } catch { /* 무시 */ }
+        MessageBox.Show(this, text + "\n\n(최근 60줄, 클립보드에 복사됨. 메일 내용은 적지 않습니다.)\n파일: " + DisconnectLog.FilePath,
+            "끊김 기록", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private void OpenMailLogFolder()
@@ -148,6 +159,7 @@ public sealed class MainForm : Form
             await DetectLoginAsync();
         };
         core.NewWindowRequested += OnNewWindowRequested;
+        core.ProcessFailed += OnProcessFailed;
         core.DocumentTitleChanged += (_, _) => Text = $"{core.DocumentTitle} - 업무메일 알리미 v{AppSettings.CurrentVersion}";
 
         if (string.IsNullOrWhiteSpace(_s.HomeUrl))
@@ -165,6 +177,52 @@ public sealed class MainForm : Form
         if (_s.LoadProblem.Length > 0)
             MessageBox.Show(this, _s.LoadProblem, "설정 파일", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         UpdateStatus();
+    }
+
+    /// <summary>
+    /// 브라우저 엔진 오류(v0.6.4). 화면 프로세스가 죽거나 멈추면 다시 불러오고(다시 로그인 필요),
+    /// 엔진 전체가 죽으면 알리미를 트레이로 다시 시작한다.
+    /// </summary>
+    private void OnProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        var kind = e.ProcessFailedKind;
+        DisconnectLog.Add($"브라우저 엔진 오류: {kind} ({e.Reason}, 코드 {e.ExitCode})");
+        if (_exiting || _loggingOut) return;
+        BeginInvoke(() =>
+        {
+            switch (kind)
+            {
+                case CoreWebView2ProcessFailedKind.BrowserProcessExited:
+                    DisconnectLog.Add("브라우저 엔진이 종료돼 알리미를 다시 시작합니다(다시 로그인 필요)");
+                    SendPhone("🔒 업무메일 알리미: 브라우저 엔진이 멈춰 알리미를 다시 시작했습니다.\nPC에서 다시 로그인해 주세요.", isStatus: true);
+                    RestartApp();
+                    break;
+                case CoreWebView2ProcessFailedKind.RenderProcessExited:
+                case CoreWebView2ProcessFailedKind.RenderProcessUnresponsive:
+                    try { _web.CoreWebView2?.Reload(); } catch (Exception ex) { DisconnectLog.Add("다시 불러오기 실패: " + ex.Message); }
+                    Notify("다시 로그인해 주세요", "웹메일 화면이 멈춰 다시 불러왔습니다. 업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
+                    SendPhone("🔒 업무메일 알리미: 웹메일 화면이 멈춰 다시 불러왔습니다.\nPC에서 다시 로그인해 주세요.", isStatus: true);
+                    break;
+                default:
+                    // 프레임·보조 프로세스 오류는 다음 확인의 자동 복구에 맡긴다
+                    _lastAttempt = DateTime.Now - TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)) + TimeSpan.FromSeconds(30);
+                    break;
+            }
+        });
+    }
+
+    /// <summary>엔진이 죽었을 때 새 프로세스로 다시 시작(트레이로). 새 프로세스는 이 프로세스가 끝나길 기다린다.</summary>
+    private void RestartApp()
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, "--tray --restart")
+                { UseShellExecute = false });
+        }
+        catch (Exception ex) { DisconnectLog.Add("다시 시작 실패: " + ex.Message); return; }
+        _exiting = true;
+        _readyToClose = true;   // 엔진이 죽어 로그아웃 버튼을 누를 수 없음
+        Close();
     }
 
     // ───────────────────────── 탐색 · 팝업 ─────────────────────────
@@ -322,12 +380,12 @@ public sealed class MainForm : Form
             // 창을 쓰는 중에는 (메일 작성 중일 수 있으므로) 수동 확인일 때만 새로고침.
             if ((manual || NotInActiveUse) && !string.IsNullOrEmpty(_s.RefreshFramePath))
             {
-                var reloaded = await core.ExecuteScriptAsync(
+                var reloaded = await JsAsync(core,
                     MailAnalyzer.BuildReloadFrameJs(_s.RefreshFramePath, _s.RefreshFrameUrl));
                 if (reloaded == "true")
                     await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(_s.RenderWaitSec, 1, 30)));
             }
-            page = MailAnalyzer.ParseScriptResult(await core.ExecuteScriptAsync(MailAnalyzer.ExtractJs));
+            page = MailAnalyzer.ParseScriptResult(await JsAsync(core, MailAnalyzer.ExtractJs));
             // 최상위 이동이 실패로 기록됐어도(다운로드·중단된 이동 등) 화면이 웹메일이면 정상으로 본다.
             // 실제 연결 오류 화면일 때만 '연결 실패'로 처리한다.
             if (_topNavFailed)
@@ -365,7 +423,9 @@ public sealed class MainForm : Form
         if (r.Status == CheckStatus.Error)
         {
             _errorStreak++;
-            if (_errorStreak >= 3 && !_s.DisconnectNotified && !manual)
+            if (_errorStreak == 1) _errorSince = DateTime.Now;
+            await RecoverAsync(core, manual, r.Message);
+            if (_errorStreak >= 3 && !_s.DisconnectNotified && !manual && _topNavFailed)
             {
                 Notify("웹메일 연결 끊김", "웹메일에 연결하지 못하고 있습니다. 인터넷 연결을 확인해 주세요.", ToolTipIcon.Warning);
                 SendPhone("⚠️ 업무메일 알리미: 웹메일 연결이 끊겼습니다.\n그동안 새 메일 알림이 오지 않습니다. PC의 인터넷 연결을 확인해 주세요.", isStatus: true);
@@ -374,6 +434,8 @@ public sealed class MainForm : Form
         }
         else
         {
+            if (_errorStreak > 0)
+                DisconnectLog.Add($"다시 읽힘: {r.Message} ({_errorStreak}번 실패 뒤, {(DateTime.Now - _errorSince).TotalMinutes:0}분 만)");
             _errorStreak = 0;
             if (_s.DisconnectNotified)
             {
@@ -385,6 +447,7 @@ public sealed class MainForm : Form
         switch (r.Status)
         {
             case CheckStatus.Ok:
+                _lastOkAt = DateTime.Now;
                 _s.SessionNotified = false;
                 _s.LoginAt ??= DateTime.Now;
                 NotifyNewMail(r, page!, rows);
@@ -405,7 +468,7 @@ public sealed class MainForm : Form
         UpdateStatus();
 
         if (manual)
-            MessageBox.Show(this, r.Message + FolderSummary() + (r.Status == CheckStatus.Ok ? RowsSummary(page, rows) : ""), "확인 결과", MessageBoxButtons.OK,
+            MessageBox.Show(this, r.Message + (r.Status == CheckStatus.Ok ? FolderSummary() : FolderSummaryStale()) + (r.Status == CheckStatus.Ok ? RowsSummary(page, rows) : ""), "확인 결과", MessageBoxButtons.OK,
                 r.Status == CheckStatus.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
 
@@ -482,9 +545,50 @@ public sealed class MainForm : Form
         UpdateStatus();
     }
 
+    /// <summary>
+    /// 화면 스크립트 실행(최대 20초). 화면이 멈추면 ExecuteScriptAsync 가 끝나지 않아 확인이 영영 '진행 중'에 걸릴 수 있어
+    /// 시간을 넘기면 실패로 본다(v0.6.4).
+    /// </summary>
+    private static async Task<string> JsAsync(CoreWebView2 core, string script, int timeoutSec = 20)
+    {
+        var t = core.ExecuteScriptAsync(script);
+        if (await Task.WhenAny(t, Task.Delay(TimeSpan.FromSeconds(timeoutSec))) != t)
+            throw new TimeoutException("웹메일 화면이 응답하지 않습니다(멈춤)");
+        return await t;
+    }
+
+    /// <summary>
+    /// 웹메일 화면을 못 읽었을 때 자동 복구(v0.6.4). 1·2번째 실패: 목록 프레임만 원래 주소로 다시 불러오고 1분 뒤 다시 확인.
+    /// 3번째 실패: 첫 화면으로 다시 접속(서버가 로그아웃시키므로 다시 로그인 필요) + PC·휴대폰 알림.
+    /// </summary>
+    private async Task<Recovery.Step> RecoverAsync(CoreWebView2 core, bool manual, string reason)
+    {
+        var step = Recovery.Decide(_errorStreak, manual, _topNavFailed);
+        switch (step)
+        {
+            case Recovery.Step.ReloadFrame:
+                string res;
+                try { res = (await JsAsync(core, MailAnalyzer.BuildForceReloadFrameJs(_s.RefreshFramePath), 10)).Trim('"'); }
+                catch (Exception ex) { res = "실패 " + ex.Message; }
+                DisconnectLog.Add($"화면 못 읽음({_errorStreak}번째{(manual ? ", 수동" : "")}): {reason} → 목록 프레임 다시 불러오기: {res}");
+                break;
+            case Recovery.Step.ReconnectHome:
+                DisconnectLog.Add($"화면 못 읽음({_errorStreak}번째): {reason} → 첫 화면으로 다시 접속(다시 로그인 필요)");
+                try { core.Navigate(_s.HomeUrl); } catch (Exception ex) { DisconnectLog.Add("다시 접속 실패: " + ex.Message); }
+                Notify("다시 로그인해 주세요", "웹메일 화면이 멈춰 다시 접속했습니다. 업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
+                SendPhone("🔒 업무메일 알리미: 웹메일 화면이 멈춰 다시 접속했습니다.\nPC에서 다시 로그인해 주세요. 그동안 새 메일 알림이 오지 않습니다.", isStatus: true);
+                _s.DisconnectNotified = true;
+                _s.SessionNotified = true;   // 이어서 뜨는 '로그인 필요' 알림을 겹쳐 보내지 않음
+                break;
+        }
+        if (step != Recovery.Step.None && !manual)
+            _lastAttempt = DateTime.Now - TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)) + Recovery.NextCheckDelay(step, _s.IntervalMin);
+        return step;
+    }
+
     private static async Task<List<MailRow>> ReadRowsAsync(CoreWebView2 core)
     {
-        try { return MailList.Parse(await core.ExecuteScriptAsync(MailList.ReadRowsJs)); }
+        try { return MailList.Parse(await JsAsync(core, MailList.ReadRowsJs)); }
         catch { return new(); }
     }
 
@@ -570,6 +674,16 @@ public sealed class MainForm : Form
             : string.Join(", ", parts) + $"  (받은메일함 안읽음 {r.Count}통)";
         Notify(title, pcText.Length > 250 ? pcText[..250] + "…" : pcText, ToolTipIcon.Info);
         SendPhone(Telegram.NewMailMessage(folderHits, parts, r.Count, newMails, _s.PhoneDetail), isStatus: false);
+    }
+
+    /// <summary>확인에 실패했을 때: 메일함 숫자는 지금 읽은 값이 아니라 마지막으로 읽은 값임을 밝힌다.</summary>
+    private string FolderSummaryStale()
+    {
+        var f = FolderSummary();
+        if (f.Length == 0) return "";
+        var when = _lastOkAt is { } t ? t.ToString("HH:mm") : "?";
+        return $"\n\n[아래 메일함 숫자는 지금 읽은 값이 아니라 마지막으로 읽은 값({when})입니다]" + f +
+               "\n\n자동 복구를 시도했습니다. 트레이 메뉴 [끊김 기록 보기]에서 과정을 볼 수 있습니다.";
     }
 
     private string FolderSummary() =>

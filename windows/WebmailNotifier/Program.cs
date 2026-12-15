@@ -16,7 +16,17 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         if (!firstInstance)
         {
-            if (trayStart) return; // 자동 실행 중복이면 조용히 끝냄
+            if (args.Contains("--restart", StringComparer.OrdinalIgnoreCase))
+            {
+                // 엔진 오류로 스스로 다시 시작하는 경우: 이전 프로세스가 끝나길 기다린다
+                bool got;
+                try { got = mutex.WaitOne(TimeSpan.FromSeconds(60)); }
+                catch (AbandonedMutexException) { got = true; }
+                if (!got) return;
+            }
+            else if (trayStart) return; // 자동 실행 중복이면 조용히 끝냄
+            else
+            {
             var r = MessageBox.Show(
                 $"업무메일 알리미가 이미 실행 중입니다.\n\n" +
                 $"[예]  실행 중인 것을 종료하고 이 버전(v{AppSettings.CurrentVersion})으로 다시 시작 — 버전업할 때\n" +
@@ -38,6 +48,7 @@ internal static class Program
                 MessageBox.Show("이전 버전이 종료되지 않았습니다. 트레이 아이콘 우클릭 → 종료 후 다시 실행해 주세요.",
                     "업무메일 알리미", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
+            }
             }
         }
 

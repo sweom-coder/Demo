@@ -18,6 +18,7 @@ if (args.Length == 2 && args[0] == "--list-folders")
     Console.WriteLine("국토부=" + MailAnalyzer.ExtractFolderCount(snapF, "1 국토부", ""));
     return 0;
 }
+if (args.Length == 2 && args[0] == "--force-reload-js") { Console.Write(MailAnalyzer.BuildForceReloadFrameJs(args[1])); return 0; }
 if (args.Length == 1 && args[0] == "--keepalive-js") { Console.Write(MailAnalyzer.KeepAliveJs); return 0; }
 if (args.Length == 3 && args[0] == "--reload-js") { Console.Write(MailAnalyzer.BuildReloadFrameJs(args[1], args[2])); return 0; }
 
@@ -378,6 +379,25 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     // 실제 목록 구조(크기 'K'·'오늘' 날짜)
     var pr = MailList.ParseRow("", new List<string> { "홍길동", "고시 개정(안)", "삭제", "오늘 09:12", "12K" }, false);
     Check("목록: '오늘 09:12'·'12K'", pr is { Sender: "홍길동", Subject: "고시 개정(안)", Date: "오늘 09:12", Size: "12K" }, pr?.ToString() ?? "null");
+}
+
+// 13. 자동 복구·끊김 기록 (v0.6.4)
+{
+    Check("복구: 정상이면 없음", Recovery.Decide(0, false, false) == Recovery.Step.None);
+    Check("복구: 1·2번째는 프레임 다시 불러오기", Recovery.Decide(1, false, false) == Recovery.Step.ReloadFrame && Recovery.Decide(2, false, false) == Recovery.Step.ReloadFrame);
+    Check("복구: 3번째는 첫 화면 재접속", Recovery.Decide(3, false, false) == Recovery.Step.ReconnectHome);
+    Check("복구: 4·5번째 프레임, 6번째 재접속", Recovery.Decide(4, false, false) == Recovery.Step.ReloadFrame && Recovery.Decide(6, false, false) == Recovery.Step.ReconnectHome);
+    Check("복구: 수동은 재접속 안 함", Recovery.Decide(3, true, false) == Recovery.Step.ReloadFrame);
+    Check("복구: 첫 화면 연결 오류는 기존 재접속에 맡김", Recovery.Decide(3, false, true) == Recovery.Step.None);
+    Check("복구: 프레임 다시 불러온 뒤 1분 만에 확인", Recovery.NextCheckDelay(Recovery.Step.ReloadFrame, 5) == TimeSpan.FromMinutes(1) &&
+        Recovery.NextCheckDelay(Recovery.Step.ReconnectHome, 5) == TimeSpan.FromMinutes(5));
+    var lf = Path.Combine(Path.GetTempPath(), "wn-dlog-" + Guid.NewGuid().ToString("N") + ".txt");
+    for (int i = 0; i < DisconnectLog.MaxLines + 20; i++) DisconnectLog.AddTo(lf, $"줄 {i}\n줄바꿈", new DateTime(2026, 12, 15, 13, 8, 0));
+    var dl = File.ReadAllLines(lf);
+    Check("끊김 기록: 최근 500줄만·한 줄로", dl.Length == DisconnectLog.MaxLines && dl[^1] == $"2026-12-15 13:08:00  줄 {DisconnectLog.MaxLines + 19} 줄바꿈" && dl[0].EndsWith("줄 20 줄바꿈"), dl[^1]);
+    File.Delete(lf);
+    var fr = MailAnalyzer.BuildForceReloadFrameJs("0");
+    Check("복구 스크립트: 최상위를 건드리지 않음", !fr.Contains("top.location") && !fr.Contains("window.location.reload"));
 }
 
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략

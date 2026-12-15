@@ -144,6 +144,26 @@ public static class MailAnalyzer
         "try{if(u&&w.location.pathname!==u)return false;if(editing(w,0))return 'editing';w.location.reload();return true;}catch(e){return false;}" +
         "})(" + JsonSerializer.Serialize(framePath) + "," + JsonSerializer.Serialize(expectedPathname) + ")";
 
+    /// <summary>
+    /// 복구용(v0.6.4): 멈춘 목록 프레임을 그 프레임의 원래 주소(frame 요소의 src)로 다시 불러온다.
+    /// 프레임이 오류 화면이라 안을 읽을 수 없어도(다른 출처) 바깥 문서에서 frame 요소를 바꾸므로 동작한다.
+    /// 최상위 페이지는 건드리지 않는다(강제 로그아웃 방지). 읽을 수 있는 프레임에 작성 중 편집기가 있으면 하지 않음('editing').
+    /// </summary>
+    public static string BuildForceReloadFrameJs(string framePath) =>
+        "(function(p){" +
+        "if(!p)return 'nopath';var parts=p.split('.'),w=window;" +
+        "for(var i=0;i<parts.length-1;i++){w=w.frames[+parts[i]];if(!w)return 'noframe';}" +
+        "var idx=+parts[parts.length-1],doc;try{doc=w.document;}catch(e){return 'noaccess';}" +
+        "var els=doc.querySelectorAll('frame,iframe'),el=els[idx];if(!el)return 'noframe';" +
+        "function editing(x,d){try{var dd=x.document;if(dd.designMode==='on'||(dd.body&&dd.body.isContentEditable))return true;" +
+        "var t=dd.querySelectorAll('textarea,[contenteditable=\"\"],[contenteditable=true]');" +
+        "for(var k=0;k<t.length;k++){var r=t[k].getBoundingClientRect();if(r.width>120&&r.height>50)return true;}" +
+        "if(d<4)for(var j=0;j<x.frames.length;j++)if(editing(x.frames[j],d+1))return true;}catch(e){}return false;}" +
+        "try{if(el.contentWindow&&editing(el.contentWindow,0))return 'editing';}catch(e){}" +
+        "var src=el.getAttribute('src')||el.src;if(!src)return 'nosrc';" +
+        "try{el.src='about:blank';}catch(e){}el.src=src;return 'ok';" +
+        "})(" + JsonSerializer.Serialize(framePath) + ")";
+
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>
