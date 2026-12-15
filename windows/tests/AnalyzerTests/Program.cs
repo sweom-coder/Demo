@@ -19,6 +19,9 @@ if (args.Length == 2 && args[0] == "--list-folders")
     return 0;
 }
 if (args.Length == 2 && args[0] == "--force-reload-js") { Console.Write(MailAnalyzer.BuildForceReloadFrameJs(args[1])); return 0; }
+if (args.Length == 1 && args[0] == "--login-watch-js") { Console.Write(LoginAssist.WatchJs); return 0; }
+if (args.Length == 1 && args[0] == "--login-take-js") { Console.Write(LoginAssist.TakeJs); return 0; }
+if (args.Length == 3 && args[0] == "--login-fill-js") { Console.Write(LoginAssist.BuildFillJs(args[1], args[2])); return 0; }
 if (args.Length == 1 && args[0] == "--keepalive-js") { Console.Write(MailAnalyzer.KeepAliveJs); return 0; }
 if (args.Length == 3 && args[0] == "--reload-js") { Console.Write(MailAnalyzer.BuildReloadFrameJs(args[1], args[2])); return 0; }
 
@@ -398,6 +401,32 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     File.Delete(lf);
     var fr = MailAnalyzer.BuildForceReloadFrameJs("0");
     Check("복구 스크립트: 최상위를 건드리지 않음", !fr.Contains("top.location") && !fr.Contains("window.location.reload"));
+}
+
+// 14. 로그인 정보 저장·자동 채움 (v0.6.5)
+{
+    Check("로그인: 꺼낸 값 읽기", LoginAssist.ParseTaken(System.Text.Json.JsonSerializer.Serialize("{\"id\":\" hong \",\"pw\":\"p@ss\\\"w\",\"sig\":\"/login|id|pw\"}")) == new LoginAssist.Login("hong", "p@ss\"w"));
+    Check("로그인: 빈 값·null은 저장 안 함", LoginAssist.ParseTaken("null") is null &&
+        LoginAssist.ParseTaken(System.Text.Json.JsonSerializer.Serialize("{\"id\":\"hong\",\"pw\":\"\"}")) is null &&
+        LoginAssist.ParseTaken(System.Text.Json.JsonSerializer.Serialize("{\"id\":\"  \",\"pw\":\"x\"}")) is null);
+    Check("로그인: 너무 긴 값 거부", LoginAssist.ParseTaken(System.Text.Json.JsonSerializer.Serialize("{\"id\":\"a\",\"pw\":\"" + new string('x', 201) + "\"}")) is null);
+    Func<string, string> prot = x => "ENC:" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(x));
+    Func<string, string> unprot = x => x.StartsWith("ENC:") ? System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(x[4..])) : "";
+    var ls = new AppSettings();
+    Check("로그인: 기본값 켜짐·저장값 없음", ls.SaveLogin && LoginAssist.Load(ls, unprot) is null);
+    Check("로그인: 처음 저장", LoginAssist.Store(ls, new("sweom", "pw1"), prot, unprot) && ls.LoginIdHint == "sw***" && !ls.LoginProtected.Contains("pw1"));
+    Check("로그인: 같은 값은 다시 저장 안 함", !LoginAssist.Store(ls, new("sweom", "pw1"), prot, unprot));
+    Check("로그인: 비밀번호 바뀌면 새로 저장", LoginAssist.Store(ls, new("sweom", "pw2"), prot, unprot) && LoginAssist.Load(ls, unprot)!.Pw == "pw2");
+    Check("로그인: 다른 PC(풀 수 없음)면 없음", LoginAssist.Load(ls, _ => "") is null);
+    var lr = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(ls))!;
+    Check("로그인: 설정 파일 저장·복원", LoginAssist.Load(lr, unprot) == new LoginAssist.Login("sweom", "pw2"));
+    var old = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"IntervalMin\":5}")!;
+    Check("로그인: 예전 설정 파일이면 켜짐으로", old.SaveLogin);
+    LoginAssist.Clear(ls);
+    Check("로그인: 지우기", ls.LoginProtected == "" && ls.LoginIdHint == "" && LoginAssist.Load(ls, unprot) is null);
+    var fj = LoginAssist.BuildFillJs("a'b", "x\"</script>\n");
+    Check("로그인: 채우기 스크립트 값 이스케이프", fj.Contains("\"a\\u0027b\"") && !fj.Contains("</script>"));
+    Check("로그인: 버튼을 누르지 않음", !fj.Contains(".click(") && !fj.Contains(".submit(") && !LoginAssist.WatchJs.Contains(".click(") && !LoginAssist.WatchJs.Contains(".submit("));
 }
 
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략

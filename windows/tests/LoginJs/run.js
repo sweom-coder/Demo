@@ -1,0 +1,50 @@
+// 로그인 정보 저장·자동 채움 스크립트(LoginAssist)를 크롬 엔진에서 시험한다(프레임 안 로그인 화면, http).
+// 사용: cd windows/tests/LoginJs && node run.js   (Playwright·dotnet 필요)
+const { chromium } = require('playwright');
+const { execFileSync } = require('child_process');
+const http = require('http'), fs = require('fs'), path = require('path');
+const proj = path.join(__dirname, '..', 'AnalyzerTests');
+const dn = (...a) => execFileSync('dotnet', ['run', '--no-build', '--project', proj, '--', ...a], { encoding: 'utf8' });
+let fail = 0;
+const check = (name, ok, d = '') => { if (!ok) fail++; console.log(`${ok ? '  OK  ' : '  FAIL'} ${name} ${ok ? '' : d}`); };
+(async () => {
+  execFileSync('dotnet', ['build', proj, '-v', 'q', '-nologo'], { stdio: 'ignore' });
+  const watch = dn('--login-watch-js'), take = dn('--login-take-js');
+  const srv = http.createServer((q, r) => {
+    const f = path.join(__dirname, q.url.split('?')[0].replace(/^\/$/, '/index.html'));
+    if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); }
+    r.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); r.end(fs.readFileSync(f));
+  }).listen(0);
+  const base = `http://127.0.0.1:${srv.address().port}/`;
+  const b = await chromium.launch(); const p = await b.newPage();
+  await p.goto(base); await p.waitForTimeout(300);
+  const main = () => p.frame({ name: 'main' });
+  const ev = js => p.evaluate(js);
+
+  check('빈 화면이 아니라 로그인 칸을 찾음', await ev(watch) === 'ok');
+  check('두 번째는 watching', await ev(watch) === 'watching');
+  check('친 값이 없으면 꺼낼 것 없음', await ev(take) === null);
+  await main().fill('#userId', 'sweom'); await main().fill('#userPw', 'Pa"ss\'1');
+  await main().click('#btn'); await p.waitForTimeout(400);   // 사용자가 직접 누름 → OTP 화면으로
+  check('OTP 화면은 로그인 칸이 아님', await ev(watch) === 'noform');
+  await main().fill('#otp', '123456');
+  const got = await ev(take);
+  check('로그인 화면에서 친 값을 꺼냄(OTP 아님)', got && JSON.parse(got).id === 'sweom' && JSON.parse(got).pw === 'Pa"ss\'1', got);
+  check('꺼낸 뒤엔 지워짐', await ev(take) === null);
+
+  // 다시 로그인 화면: 저장값 채우기
+  await main().goto(base + 'login.html'); await p.waitForTimeout(200);
+  const fill = dn('--login-fill-js', 'sweom', 'Pa"ss\'1');
+  check('채우기 ok', await ev(fill) === 'ok');
+  check('칸에 들어감', await main().inputValue('#userId') === 'sweom' && await main().inputValue('#userPw') === 'Pa"ss\'1');
+  check('버튼은 누르지 않음', await main().evaluate(() => !window.__clicked && !window.__submitted) && main().url().endsWith('login.html'));
+  check('이미 값이 있으면 건드리지 않음', await ev(fill) === 'hasvalue');
+  await main().goto(base + 'login.html'); await p.waitForTimeout(200);
+  await main().fill('#userId', 'other');
+  check('다른 아이디가 있으면 건드리지 않음', await ev(fill) === 'otherid' && await main().inputValue('#userPw') === '');
+  await main().goto(base + 'mail.html'); await p.waitForTimeout(200);
+  check('메일 화면은 noform', await ev(fill) === 'noform' && await ev(watch) === 'noform');
+
+  await b.close(); srv.close();
+  console.log(fail ? `실패 ${fail}` : '모두 통과'); process.exit(fail ? 1 : 0);
+})();

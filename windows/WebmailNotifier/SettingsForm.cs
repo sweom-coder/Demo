@@ -17,6 +17,8 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _keepAlive = new() { Text = "웹메일 로그인 유지 (유휴 로그아웃 방지)", AutoSize = true };
     private readonly NumericUpDown _keepIdle = Num(1, 60);
     private readonly CheckBox _keepAlways = new() { Text = "PC를 안 쓸 때(자리 비움·화면 잠금)도 로그인 유지", AutoSize = true };
+    private readonly CheckBox _saveLogin = new() { Text = "로그인 정보 저장 (로그인 성공 뒤 이 PC에만 암호화 저장, 다음 로그인 화면에 칸만 채움)", AutoSize = true };
+    private readonly Label _loginSaved = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
     private readonly CheckBox _preventSleep = new() { Text = "앱 실행 중 PC 절전 막기 (화면 꺼짐·잠금은 그대로, 배터리 소모 증가)", AutoSize = true };
     private readonly NumericUpDown _wait = Num(1, 30);
     private readonly CheckBox _missingZero = new() { Text = "화면에 숫자가 없으면 안읽은 메일 0통으로 봄", AutoSize = true };
@@ -106,7 +108,16 @@ public sealed class SettingsForm : Form
         var logout = new Button { Text = "지금 로그아웃", AutoSize = true };
         logout.Click += (_, _) => { onLogout(); DialogResult = DialogResult.Cancel; Close(); };
         Full(logout);
-        Full(Hint("이 프로그램은 아이디·비밀번호·OTP를 저장하지 않습니다. 로그인은 항상 직접 합니다."));
+        Full(_saveLogin);
+        var clearLogin = new Button { Text = "저장된 로그인 정보 지우기", AutoSize = true };
+        clearLogin.Click += (_, _) =>
+        {
+            LoginAssist.Clear(_s);
+            _s.Save();
+            ShowLoginSaved();
+        };
+        Full(Inline(clearLogin, _loginSaved));
+        Full(Hint("로그인 버튼과 OTP(2차 인증)는 항상 직접 합니다. OTP는 저장하지 않습니다. 저장값은 이 윈도우 계정에서만 풀립니다(DPAPI).\n기관 보안지침상 업무용 비밀번호 저장이 허용되는지 확인하고 쓰세요. 끄면 저장된 값도 지웁니다."));
 
         Full(Section("휴대폰 알림 (텔레그램)"));
         var findChat = new Button { Text = "찾기", AutoSize = true };
@@ -305,6 +316,8 @@ public sealed class SettingsForm : Form
         _end.Value = Math.Clamp(_s.ActiveEndHour, 0, 24);
         _maxSession.Value = Math.Clamp(_s.MaxSessionHours, 0, 24);
         _keepAlive.Checked = _s.KeepAliveEnabled;
+        _saveLogin.Checked = _s.SaveLogin;
+        ShowLoginSaved();
         _keepIdle.Value = Math.Clamp(_s.KeepAliveIdleLimitMin, 1, 60);
         _keepAlways.Checked = _s.KeepAliveAlways;
         _keepIdle.Enabled = !_s.KeepAliveAlways;
@@ -360,6 +373,8 @@ public sealed class SettingsForm : Form
         _s.ActiveEndHour = (int)_end.Value;
         _s.MaxSessionHours = (int)_maxSession.Value;
         _s.KeepAliveEnabled = _keepAlive.Checked;
+        _s.SaveLogin = _saveLogin.Checked;
+        if (!_s.SaveLogin) LoginAssist.Clear(_s);
         _s.KeepAliveIdleLimitMin = (int)_keepIdle.Value;
         _s.KeepAliveAlways = _keepAlways.Checked;
         _s.PreventSleep = _preventSleep.Checked;
@@ -416,4 +431,7 @@ public sealed class SettingsForm : Form
         if (on) k.SetValue(RunName, $"\"{Environment.ProcessPath}\" --tray");
         else if (k.GetValue(RunName) is not null) k.DeleteValue(RunName);
     }
+
+    private void ShowLoginSaved() =>
+        _loginSaved.Text = string.IsNullOrEmpty(_s.LoginProtected) ? "저장된 값 없음" : $"저장됨: {_s.LoginIdHint}";
 }

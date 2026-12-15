@@ -41,6 +41,14 @@ public sealed class AppSettings
     /// <summary>앱이 실행 중인 동안 시스템 절전 진입을 막음(화면 꺼짐·잠금은 그대로).</summary>
     public bool PreventSleep { get; set; }
 
+    // ── 로그인 정보 저장·자동 채움 (v0.6.5) ──
+    /// <summary>로그인에 성공하면 아이디·비밀번호를 이 PC에 암호화해 두고, 다음 로그인 화면에서 칸만 채움(버튼·OTP는 직접).</summary>
+    public bool SaveLogin { get; set; } = true;
+    /// <summary>아이디·비밀번호. DPAPI(현재 윈도우 사용자)로 암호화한 값만 저장.</summary>
+    public string LoginProtected { get; set; } = "";
+    /// <summary>화면 표시용 아이디 앞 두 글자("ab***").</summary>
+    public string LoginIdHint { get; set; } = "";
+
     // ── 휴대폰 알림 (텔레그램) ──
     public bool TelegramEnabled { get; set; }
     /// <summary>봇 토큰. DPAPI(현재 윈도우 사용자)로 암호화한 값만 저장.</summary>

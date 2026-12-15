@@ -28,6 +28,9 @@ public sealed class MainForm : Form
     private bool _topNavFailed;          // 최상위 페이지가 연결 오류로 안 열린 상태
     private DateTime _lastRecover = DateTime.MinValue;
     private int _errorStreak;
+    private readonly SemaphoreSlim _loginLock = new(1, 1);
+    private bool _loginFilled;           // 이번에 뜬 로그인 화면에 저장된 값을 채웠는지(또는 채울 게 없는지)
+
     private DateTime _errorSince;
     private DateTime? _lastOkAt;
     private Icon? _trayIcon;
@@ -158,6 +161,7 @@ public sealed class MainForm : Form
                 _topNavFailed = !e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled;
             await DetectLoginAsync();
         };
+        core.FrameNavigationCompleted += async (_, _) => await DetectLoginAsync();
         core.NewWindowRequested += OnNewWindowRequested;
         core.ProcessFailed += OnProcessFailed;
         core.DocumentTitleChanged += (_, _) => Text = $"{core.DocumentTitle} - 업무메일 알리미 v{AppSettings.CurrentVersion}";
@@ -267,31 +271,78 @@ public sealed class MainForm : Form
         }
     }
 
-    /// <summary>비밀번호 칸이 보이던 화면에서 사라지면 '직접 로그인 완료'로 본다.</summary>
+    /// <summary>
+    /// 비밀번호 칸이 보이던 화면에서 사라지면 '직접 로그인 완료'로 본다.
+    /// v0.6.5: 로그인 화면이 떠 있으면 저장된 아이디·비밀번호를 칸에 채우고(버튼은 누르지 않음) 사용자가 넣는 값을 지켜보다가,
+    /// 로그인에 성공한 뒤에만 이 PC에 암호화해 저장한다.
+    /// </summary>
     private async Task DetectLoginAsync()
     {
         if (_web.CoreWebView2 is null || _loggingOut) return;
+        await _loginLock.WaitAsync();
         try
         {
-            await Task.Delay(800);
-            if (_web.CoreWebView2.Source.StartsWith("about:", StringComparison.OrdinalIgnoreCase)) return;
-            var r = await _web.CoreWebView2.ExecuteScriptAsync(MailAnalyzer.PasswordVisibleJs);
-            bool pwVisible = r == "true";
-            if (_prevPwVisible && !pwVisible)
+            // 로그인 칸이 늦게 그려지는 화면을 위해 몇 번 다시 본다
+            foreach (var wait in new[] { 800, 1200, 2500 })
             {
-                _s.LoginAt = DateTime.Now;
-                _s.SessionNotified = false;
-                _s.Save();
-                SetTrayIcon(_s.LastCount);
-                UpdateStatus();
-                // 로그인 직후 20초 뒤 첫 확인
-                _lastAttempt = DateTime.Now - TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)) + TimeSpan.FromSeconds(20);
+                await Task.Delay(wait);
+                var core = _web.CoreWebView2;
+                if (core is null || _loggingOut) return;
+                if (core.Source.StartsWith("about:", StringComparison.OrdinalIgnoreCase)) return;
+                var r = await core.ExecuteScriptAsync(MailAnalyzer.PasswordVisibleJs);
+                bool pwVisible = r == "true";
+                if (_prevPwVisible && !pwVisible)
+                {
+                    _s.LoginAt = DateTime.Now;
+                    _s.SessionNotified = false;
+                    _s.Save();
+                    SetTrayIcon(_s.LastCount);
+                    UpdateStatus();
+                    // 로그인 직후 20초 뒤 첫 확인
+                    _lastAttempt = DateTime.Now - TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)) + TimeSpan.FromSeconds(20);
+                    await SaveLoginIfTypedAsync(core);
+                }
+                _prevPwVisible = pwVisible;
+                if (!pwVisible) { _loginFilled = false; return; }
+                if (await AssistLoginFormAsync(core)) return;
             }
-            _prevPwVisible = pwVisible;
         }
         catch
         {
             // 페이지 전환 중 오류는 무시
+        }
+        finally
+        {
+            _loginLock.Release();
+        }
+    }
+
+    /// <summary>로그인 화면: 지켜보기 시작 + 저장된 값 채우기(한 번만). 로그인 칸을 찾았으면 true.</summary>
+    private async Task<bool> AssistLoginFormAsync(CoreWebView2 core)
+    {
+        if (!_s.SaveLogin) return true;
+        var watch = LoginAssist.JsString(await core.ExecuteScriptAsync(LoginAssist.WatchJs));
+        if (watch is not ("ok" or "watching")) return false;
+        if (_loginFilled) return true;
+        var saved = LoginAssist.Load(_s, SecretStore.Unprotect);
+        if (saved is null) { _loginFilled = true; return true; }
+        var fill = LoginAssist.JsString(await core.ExecuteScriptAsync(LoginAssist.BuildFillJs(saved.Id, saved.Pw)));
+        _loginFilled = fill != "noform";
+        if (fill == "ok")
+            _status.Text = $"저장된 로그인 정보({_s.LoginIdHint})를 채웠습니다. [로그인] 버튼을 누르고 OTP는 직접 입력하세요.";
+        return _loginFilled;
+    }
+
+    /// <summary>로그인에 성공한 직후: 방금 사용자가 넣은 아이디·비밀번호가 있으면 이 PC에 암호화해 저장.</summary>
+    private async Task SaveLoginIfTypedAsync(CoreWebView2 core)
+    {
+        if (!_s.SaveLogin) { await core.ExecuteScriptAsync(LoginAssist.ClearJs); return; }
+        var typed = LoginAssist.ParseTaken(await core.ExecuteScriptAsync(LoginAssist.TakeJs));
+        if (typed is null) return;
+        if (LoginAssist.Store(_s, typed, SecretStore.Protect, SecretStore.Unprotect))
+        {
+            _s.Save();
+            Notify("로그인 정보 저장", $"아이디({_s.LoginIdHint})·비밀번호를 이 PC에 암호화해 저장했습니다. 다음 로그인 화면에서 칸을 채워 둡니다(버튼·OTP는 직접). 끄기: 설정 > 로그인 정보 저장.", ToolTipIcon.Info);
         }
     }
 
@@ -746,6 +797,7 @@ public sealed class MainForm : Form
 
         core.CookieManager.DeleteAllCookies();
         _prevPwVisible = false;
+        _loginFilled = false;
         _s.LoginAt = null;
         _s.Save();
         _loggingOut = false;
