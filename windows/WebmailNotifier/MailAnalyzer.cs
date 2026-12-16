@@ -202,6 +202,23 @@ public static class MailAnalyzer
     public static bool InboxListShown(PageSnapshot page) =>
         Regex.IsMatch(Haystack(page), @"받은\s*(메일|편지)함\s*\d*\s*/\s*[\d,]+\s*통", RegexOptions.None, RegexTimeout);
 
+    private static readonly Regex ListHeader = new(@"(?m)^[^\S\n]*([^\n/]{1,40}?)[^\S\n]*\d*[^\S\n]*/[^\S\n]*[\d,]+[^\S\n]*통", RegexOptions.None, TimeSpan.FromSeconds(2));
+
+    /// <summary>
+    /// 지금 목록 머리글("업체 3 / 120통")이 그 메일함인지. 머리글을 못 찾으면 null.
+    /// 메일함 이름 앞 번호("3 업체")는 떼고 비교한다.
+    /// </summary>
+    public static bool? FolderListShown(PageSnapshot page, string folderName)
+    {
+        static string Norm(string s) => Regex.Replace(Regex.Replace(s, @"\s+", ""), @"^\d{1,2}[.)]?", "");
+        var want = Norm(folderName);
+        if (want.Length == 0) return null;
+        var names = ListHeader.Matches(Haystack(page)).Select(m => Regex.Replace(m.Groups[1].Value, @"\s+", ""))
+            .Where(x => x.Length > 0).ToList();
+        if (names.Count == 0) return null;
+        return names.Any(n => n == want || n.EndsWith(want, StringComparison.Ordinal));
+    }
+
     /// <summary>웹메일의 메일함 화면인지(메일함 영역이 보이거나 받은/보낸 메일함 글자가 있음).</summary>
     public static bool LooksLikeWebmail(PageSnapshot page) =>
         !string.IsNullOrWhiteSpace(page.FolderTree) ||

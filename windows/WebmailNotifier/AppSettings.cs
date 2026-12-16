@@ -211,4 +211,6 @@ public sealed class FolderWatch
 {
     public string Name { get; set; } = "";
     public int LastCount { get; set; } = -1;
+    /// <summary>이 메일함에서 이미 본 메일 줄(시각|보낸 사람|제목), 최근 300개(v0.6.6).</summary>
+    public List<string> SeenKeys { get; set; } = new();
 }

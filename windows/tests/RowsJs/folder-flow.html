@@ -1,0 +1,23 @@
+<html><body><script>window.log = [];
+var lists = {
+  inbox: { head: '받은메일함 1/1081통', rows: [['홍길동','hong@molit.go.kr','고시 개정(안) 검토 요청','2026/12/16 08:10','50.5KB',1]] },
+  vendor: { head: '업체 2/120통', rows: [['박업체','park@vendor.co.kr','[견적] 보안 점검 견적서 송부','2026/12/16 09:02','120.3KB',1],
+                                         ['최담당','choi@vendor.co.kr','회의록 공유','2026/12/15 17:30','33.1KB',0]] }
+};
+function show(k){
+  log.push('folder:' + k);
+  var L = lists[k], h = '<div class="list_head">' + L.head + '| <a>안 읽음</a> <a>삭제</a></div><div class="list_scroll"><table id="mailList_b" class="list"><tbody>';
+  L.rows.forEach(function(r, i){
+    h += '<tr class="list_hover' + (r[5] ? ' unread' : '') + '"><td class="td_chk"><input type="checkbox"></td>' +
+      '<td class="td_cont1"><div class="from"><span title="' + r[1] + '">' + r[0] + '</span></div><div class="subj"><a onclick="log.push(\'open:' + k + i + '\');this.closest(\'tr\').classList.remove(\'unread\')">' + (r[5] ? '<strong>' + r[2] + '</strong>' : r[2]) + '</a> <a class="btn_del" onclick="log.push(\'del\')">삭제</a></div></td>' +
+      '<td class="td_cont2"><span>' + r[3] + '</span><span>' + r[4] + '</span></td></tr>';
+  });
+  document.getElementById('list').innerHTML = h + '</tbody></table></div>';
+}
+</script>
+<div id="container"><div id="wrapper">
+<div id="sidebar" class="sidebar"><div class="bx_sidebar_sc scroll_normal">
+<ul><li><a onclick="show('inbox')">받은메일함 <span>1</span></a></li><li><a>보낸메일함</a></li><li><a>휴지통</a></li>
+<li><a onclick="log.push('molit')">1 국토부</a></li><li><a onclick="show('vendor')">3 업체 <span>2</span></a></li></ul><div>메일용량 4.27GB / 5.0GB 85%</div></div></div>
+<div class="bx_outview cont_list" id="list"></div></div></div>
+<script>show('inbox'); log = [];</script></body></html>

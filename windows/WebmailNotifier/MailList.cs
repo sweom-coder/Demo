@@ -421,6 +421,81 @@ public static class MailList
     /// <summary>
     /// 이번에 새로 들어온 메일 줄. 처음 보는 줄 중 안읽음 표시가 있는 것을 우선하고, 늘어난 수(increase)만큼만.
     /// </summary>
+    // ───────── 다른 메일함 목록 읽기 (v0.6.6) ─────────
+
+    /// <summary>ReadRowsJs 의 공용 함수 부분(맨 앞 "(function(){" 뒤부터 본문 앞까지).</summary>
+    private static string LibJs
+    {
+        get
+        {
+            int a = ReadRowsJs.IndexOf("(function(){", StringComparison.Ordinal) + "(function(){".Length;
+            int b = ReadRowsJs.IndexOf("var out = []; wnScanRows", StringComparison.Ordinal);
+            return ReadRowsJs[a..b];
+        }
+    }
+
+    /// <summary>메일함 목록에서 이름이 같은 메일함 요소를 찾는다(안드로이드 rows_lib.js wnFindFolder 그대로).</summary>
+    private const string FindFolderJs = """
+        function wnFindFolder(names){
+          var wants = []; for (var n = 0; n < names.length; n++) { var x0 = wnNorm(names[n]); if (x0) wants.push(x0); }
+          if (!wants.length) return null;
+          function matches(el){
+            var x = wnNorm(el.textContent).replace(/^[\-·•▶▷+└├]+/, '');
+            if (!x || x.length > 60) return false;
+            var c = [x, x.replace(/\(?\d{1,5}\)?$/, '')];
+            for (var i = 0; i < c.length; i++) for (var k = 0; k < wants.length; k++) {
+              if (c[i] === wants[k]) return true;
+              var m = /^\d{1,2}[.)]?(.+)$/.exec(c[i]);
+              if (m && m[1] === wants[k]) return true;
+            }
+            return false;
+          }
+          function inRoot(root){
+            var els = root.querySelectorAll('*'), hit = null;
+            for (var i = 0; i < els.length && !hit; i++) {
+              var e = els[i];
+              if (!wnShown(e) || !matches(e)) continue;
+              var deeper = false;
+              for (var c = 0; c < e.children.length; c++) if (matches(e.children[c])) { deeper = true; break; }
+              if (!deeper) hit = e;
+            }
+            if (!hit && root.nodeType === 1 && matches(root)) hit = root;
+            if (!hit) return null;
+            var a = hit.closest ? hit.closest('a') : null;
+            if (a && root.contains(a) && matches(a)) hit = a;
+            return hit;
+          }
+          var tree = wnTree(window, 0);
+          return tree ? inRoot(tree) : null;
+        }
+        """;
+
+    /// <summary>
+    /// 메일함 목록에서 이름이 같은 메일함을 눌러 그 메일함의 **목록**을 띄운다(메일은 열지 않음, 최상위 페이지는 이동하지 않음).
+    /// 메일 작성 중이면 누르지 않는다. 결과: 'ok' | 'editing' | 'notree' | 'notfound'
+    /// </summary>
+    public static string BuildOpenFolderJs(params string[] names) =>
+        "(function(names){" + LibJs + FindFolderJs + """
+          if (wnEditing(window, 0)) return 'editing';
+          if (!wnTree(window, 0)) return 'notree';
+          var hit = wnFindFolder(names);
+          if (!hit) return 'notfound';
+          wnClick(hit);
+          return 'ok';
+        """ + "})(" + JsonSerializer.Serialize(names) + ")";
+
+    public static string OpenInboxJs => BuildOpenFolderJs("받은메일함", "받은편지함");
+
+    /// <summary>
+    /// 다른 메일함에서 새로 온 메일 줄. 처음 읽는 메일함(본 기록 없음)이면 안읽음 줄을 위에서부터 늘어난 수만큼.
+    /// </summary>
+    public static List<MailRow> FindNewInFolder(IReadOnlyList<MailRow> rows, ICollection<string> seenKeys, int increase)
+    {
+        if (increase <= 0) return new List<MailRow>();
+        if (seenKeys.Count > 0) return FindNew(rows, seenKeys, increase);
+        return rows.Where(r => r.Unread).Take(Math.Min(increase, 5)).ToList();
+    }
+
     public static List<MailRow> FindNew(IReadOnlyList<MailRow> rows, ICollection<string> seenKeys, int increase)
     {
         if (increase <= 0 || seenKeys.Count == 0) return new List<MailRow>();

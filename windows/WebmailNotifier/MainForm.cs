@@ -425,6 +425,7 @@ public sealed class MainForm : Form
         CheckResult r;
         PageSnapshot? page = null;
         List<MailRow> rows = new();
+        var folderNew = new Dictionary<string, List<MailRow>>();
         try
         {
             // 목록 프레임만 새로고침 — 최상위는 건드리지 않음.
@@ -460,6 +461,9 @@ public sealed class MainForm : Form
                     await Task.Delay(TimeSpan.FromSeconds(3));
                     rows = await ReadRowsAsync(core);
                 }
+                // 받은메일함 밖 메일함(업체·국토부 등)의 숫자가 늘었으면 그 목록만 잠깐 띄워 보낸 사람·제목을 읽는다
+                if (_inboxShown && (manual || NotInActiveUse))
+                    folderNew = await ReadFolderRowsAsync(core, page, rows);
             }
         }
         catch (Exception ex)
@@ -501,7 +505,7 @@ public sealed class MainForm : Form
                 _lastOkAt = DateTime.Now;
                 _s.SessionNotified = false;
                 _s.LoginAt ??= DateTime.Now;
-                NotifyNewMail(r, page!, rows);
+                NotifyNewMail(r, page!, rows, folderNew);
                 SetTrayIcon(r.Count);
                 break;
             case CheckStatus.LoginRequired:
@@ -637,6 +641,68 @@ public sealed class MainForm : Form
         return step;
     }
 
+    private const int MaxFolderVisits = 3;
+
+    /// <summary>
+    /// 감시 메일함 중 안읽은 수가 늘어난 곳만, 메일함 이름을 눌러 그 **목록**을 띄우고 줄(보낸 사람·제목)을 읽은 뒤 받은메일함으로 돌아온다.
+    /// 메일은 열지 않으므로 읽음 처리되지 않는다. 메일 작성 중이면 아무것도 누르지 않는다. 메일함 숫자(LastCount)는 여기서 바꾸지 않는다.
+    /// </summary>
+    private async Task<Dictionary<string, List<MailRow>>> ReadFolderRowsAsync(CoreWebView2 core, PageSnapshot page, List<MailRow> inboxRows)
+    {
+        var result = new Dictionary<string, List<MailRow>>();
+        var targets = new List<(FolderWatch f, int inc)>();
+        foreach (var f in _s.Folders)
+        {
+            var n = MailAnalyzer.ExtractFolderCount(page, f.Name, _s.RefreshFramePath);
+            if (n is { } c && f.LastCount >= 0 && c > f.LastCount) targets.Add((f, c - f.LastCount));
+        }
+        if (targets.Count == 0) return result;
+        var inboxKeys = inboxRows.Select(x => x.Key).ToList();
+        var wait = TimeSpan.FromSeconds(Math.Clamp(_s.RenderWaitSec, 1, 30));
+        bool visited = false;
+        try
+        {
+            foreach (var (f, inc) in targets.Take(MaxFolderVisits))
+            {
+                var res = (await JsAsync(core, MailList.BuildOpenFolderJs(f.Name), 10)).Trim('"');
+                if (res == "editing") { DisconnectLog.Add($"메일함 목록 읽기: 작성 중인 글이 있어 '{f.Name}'을 누르지 않음"); break; }
+                if (res != "ok") { DisconnectLog.Add($"메일함 목록 읽기: '{f.Name}' 누르기 실패({res})"); continue; }
+                visited = true;
+                await Task.Delay(wait);
+                var p2 = MailAnalyzer.ParseScriptResult(await JsAsync(core, MailAnalyzer.ExtractJs));
+                bool stillInbox = MailAnalyzer.InboxListShown(p2);
+                var shown = stillInbox ? false : MailAnalyzer.FolderListShown(p2, f.Name);
+                var rows = await ReadRowsAsync(core);
+                bool sameAsInbox = rows.Count > 0 && rows.Select(x => x.Key).SequenceEqual(inboxKeys);
+                // 눌러도 목록이 바뀌지 않았으면 쓰지 않는다. 머리글을 못 읽었으면 받은메일함과 다른 줄일 때만 그 메일함 목록으로 본다.
+                bool ok = !stillInbox && !sameAsInbox && (shown == true || (shown is null && rows.Count > 0 && inboxKeys.Count > 0));
+                if (!ok) { DisconnectLog.Add($"메일함 목록 읽기: '{f.Name}' 목록이 뜨지 않음(머리글 {shown?.ToString() ?? "없음"}, 줄 {rows.Count})"); continue; }
+                var seen = new HashSet<string>(f.SeenKeys);
+                result[f.Name] = MailList.FindNewInFolder(rows, seen, inc);
+                if (rows.Count > 0) f.SeenKeys = MailList.Remember(f.SeenKeys, rows);
+            }
+        }
+        catch (Exception ex)
+        {
+            DisconnectLog.Add("메일함 목록 읽기 오류: " + ex.Message);
+        }
+        finally
+        {
+            if (visited)
+            {
+                // 받은메일함으로 돌아온다(다음 확인이 받은메일함 목록을 읽도록)
+                try
+                {
+                    var back = (await JsAsync(core, MailList.OpenInboxJs, 10)).Trim('"');
+                    if (back != "ok") DisconnectLog.Add($"메일함 목록 읽기: 받은메일함으로 돌아가기 실패({back})");
+                    else await Task.Delay(wait);
+                }
+                catch (Exception ex) { DisconnectLog.Add("받은메일함으로 돌아가기 오류: " + ex.Message); }
+            }
+        }
+        return result;
+    }
+
     private static async Task<List<MailRow>> ReadRowsAsync(CoreWebView2 core)
     {
         try { return MailList.Parse(await JsAsync(core, MailList.ReadRowsJs)); }
@@ -678,7 +744,7 @@ public sealed class MainForm : Form
     }
 
     /// <summary>받은메일함·감시 메일함의 안읽은 수가 늘었으면 한 번에 알린다.</summary>
-    private void NotifyNewMail(CheckResult r, PageSnapshot page, List<MailRow> rows)
+    private void NotifyNewMail(CheckResult r, PageSnapshot page, List<MailRow> rows, Dictionary<string, List<MailRow>> folderNew)
     {
         var parts = new List<string>();
         var folderHits = new List<string>();
@@ -716,6 +782,11 @@ public sealed class MainForm : Form
         }
 
         if (parts.Count == 0) return;
+        // 다른 메일함에서 읽은 새 메일은 [메일함] 표시를 붙여 함께 알린다(받은메일함 것 다음에)
+        foreach (var name in folderHits)
+            if (folderNew.TryGetValue(name, out var fr))
+                newMails.AddRange(fr.Select(m => m with { Subject = $"[{name}] {m.Subject}" }));
+        if (newMails.Count > 8) newMails = newMails.Take(8).ToList();
         var title = folderHits.Count > 0
             ? $"[{string.Join(", ", folderHits)}] 새 메일"
             : $"새 메일 {total}통";

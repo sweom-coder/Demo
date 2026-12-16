@@ -19,6 +19,14 @@ if (args.Length == 2 && args[0] == "--list-folders")
     return 0;
 }
 if (args.Length == 2 && args[0] == "--force-reload-js") { Console.Write(MailAnalyzer.BuildForceReloadFrameJs(args[1])); return 0; }
+if (args.Length >= 2 && args[0] == "--open-folder-js") { Console.Write(MailList.BuildOpenFolderJs(args[1..])); return 0; }
+if (args.Length == 1 && args[0] == "--open-inbox-js") { Console.Write(MailList.OpenInboxJs); return 0; }
+if (args.Length == 3 && args[0] == "--folder-shown")
+{
+    var snapS = MailAnalyzer.ParseScriptResult(File.ReadAllText(args[1]));
+    Console.Write($"inbox={MailAnalyzer.InboxListShown(snapS)} folder={MailAnalyzer.FolderListShown(snapS, args[2])?.ToString() ?? "null"}");
+    return 0;
+}
 if (args.Length == 1 && args[0] == "--login-watch-js") { Console.Write(LoginAssist.WatchJs); return 0; }
 if (args.Length == 1 && args[0] == "--login-take-js") { Console.Write(LoginAssist.TakeJs); return 0; }
 if (args.Length == 3 && args[0] == "--login-fill-js") { Console.Write(LoginAssist.BuildFillJs(args[1], args[2])); return 0; }
@@ -427,6 +435,27 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     var fj = LoginAssist.BuildFillJs("a'b", "x\"</script>\n");
     Check("로그인: 채우기 스크립트 값 이스케이프", fj.Contains("\"a\\u0027b\"") && !fj.Contains("</script>"));
     Check("로그인: 버튼을 누르지 않음", !fj.Contains(".click(") && !fj.Contains(".submit(") && !LoginAssist.WatchJs.Contains(".click(") && !LoginAssist.WatchJs.Contains(".submit("));
+}
+
+// 15. 다른 메일함 목록 읽기 (v0.6.6)
+{
+    PageSnapshot Pg(string text) => P("웹메일", text);
+    Check("메일함 머리글: '업체 2 / 120통'", MailAnalyzer.FolderListShown(Pg("메일함\n업체 2 / 120통| 안 읽음"), "업체") == true);
+    Check("메일함 머리글: 번호 붙은 이름 '3 업체'", MailAnalyzer.FolderListShown(Pg("업체 2/120통"), "3 업체") == true);
+    Check("메일함 머리글: 받은메일함이면 false", MailAnalyzer.FolderListShown(Pg("받은메일함 1/1081통"), "업체") == false);
+    Check("메일함 머리글: 머리글 없으면 null", MailAnalyzer.FolderListShown(Pg("목록"), "업체") is null);
+    var fr = new List<MailRow> { new("홍길동", "견적 회신", "12/16 09:00", true), new("김철수", "지난 메일", "12/15 10:00", false), new("이영희", "검토 요청", "12/16 08:00", true) };
+    var fn = MailList.FindNewInFolder(fr, new HashSet<string>(), 1);
+    Check("메일함 새 메일: 처음이면 안읽음 위에서 늘어난 수만", fn.Count == 1 && fn[0].Sender == "홍길동");
+    var fn2 = MailList.FindNewInFolder(fr, new HashSet<string> { fr[0].Key, fr[1].Key }, 1);
+    Check("메일함 새 메일: 본 기록이 있으면 처음 보는 줄", fn2.Count == 1 && fn2[0].Sender == "이영희");
+    Check("메일함 새 메일: 늘지 않았으면 없음", MailList.FindNewInFolder(fr, new HashSet<string>(), 0).Count == 0);
+    var oj = MailList.BuildOpenFolderJs("업체");
+    Check("메일함 열기 스크립트: 최상위 이동 없음·이름 전달", !oj.Contains("top.location") && !oj.Contains("location.href =") && oj.EndsWith("})(" + System.Text.Json.JsonSerializer.Serialize(new[] { "업체" }) + ")"));
+    var tg = Telegram.NewMailMessage(new[] { "업체" }, new[] { "업체 +1" }, 7, new List<MailRow> { new("홍길동<h@x.com>", "[업체] 견적 회신", "", true) }, 2);
+    Check("텔레그램: 다른 메일함 메일도 보낸 사람·제목", tg.Contains("홍길동") && tg.Contains("[업체] 견적 회신") && tg.Contains("업체 +1"), tg);
+    var fw = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"Folders\":[{\"Name\":\"업체\",\"LastCount\":3}]}")!;
+    Check("설정: 예전 메일함 설정도 읽힘(본 기록 빈 목록)", fw.Folders[0].SeenKeys.Count == 0 && fw.Folders[0].LastCount == 3);
 }
 
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략
