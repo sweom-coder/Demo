@@ -164,7 +164,7 @@ public static class MailLog
         사용: Claude에게 "메일 할 일 정리해줘"라고 하면 이 폴더의 정리 안 한 메일을 읽어
               해야 할 일 · 회신 필요 · 기한 · 참고만으로 나눠 알려 줍니다.
         주의: Claude가 이 파일을 읽는 순간 그 내용(보낸 사람·제목)은 Anthropic 서버로 전달되어 처리됩니다.
-              공단 보안 지침을 확인한 뒤 사용하세요.
+              기관 보안 지침을 확인한 뒤 사용하세요.
         """;
 
     public static void EnsureReadme(string dir)

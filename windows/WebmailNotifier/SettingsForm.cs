@@ -50,7 +50,7 @@ public sealed class SettingsForm : Form
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "WebmailNotifier";
 
-    public SettingsForm(AppSettings s, Action onLogout)
+    public SettingsForm(AppSettings s, Action onLogout, Action? onFindCriteria = null)
     {
         _s = s;
         Text = "설정 - 업무메일 알리미";
@@ -88,7 +88,7 @@ public sealed class SettingsForm : Form
         Row("안읽은 메일 수 패턴", Inline(_regex, Hint("순번"), _index));
         Row("따로 알릴 메일함", _folders);
         Row("로그인 화면 주소 키워드", _loginKw);
-        Full(Hint("※ 패턴은 받은편지함 화면에서 [알림 기준 찾기]를 누르면 자동으로 채워집니다.\n" +
+        Full(Hint("※ 패턴은 알리미가 받은메일함 숫자로 자동으로 잡습니다(직접 고를 일은 아래 '고급' 참고).\n" +
                   "※ '따로 알릴 메일함'은 왼쪽 메일함 목록의 이름 그대로(앞 번호 제외) 적으세요. 그 메일함에 안읽은 메일이 늘면 따로 알립니다."));
 
         Full(Section("확인 주기"));
@@ -205,7 +205,7 @@ public sealed class SettingsForm : Form
                 "· 이 프로그램은 기록을 어디로도 보내지 않습니다.\n" +
                 "· 다만 Claude가 이 파일을 읽으면 그 내용(보낸 사람·제목)은 Anthropic 서버로 전달되어 처리됩니다.\n" +
                 "· 폴더가 OneDrive 등으로 동기화되면 기록이 클라우드에도 올라갑니다.\n\n" +
-                "공단 보안 지침을 확인하셨으면 [확인]을 눌러 켜세요.",
+                "기관 보안 지침을 확인하셨으면 [확인]을 눌러 켜세요.",
                 "메일 기록 켜기", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
             if (ans != DialogResult.OK) _mlEnabled.Checked = false;
         };
@@ -237,7 +237,7 @@ public sealed class SettingsForm : Form
                 "새 업무 메일을 확인할 때마다 보낸 사람 이름·기관 도메인·제목만 담은 메일 한 통을 본인 Gmail로 보냅니다.\n" +
                 "· 메일을 열지 않고, 본문·첨부·받는 사람·주소 앞부분·웹메일 링크는 넣지 않습니다.\n" +
                 "· 보낸 사람·제목이 Google(Gmail) 서버를 거치고, Claude 채널이 읽을 때 Anthropic 서버로도 전달됩니다.\n\n" +
-                "공단 보안 지침을 확인하셨으면 [확인]을 눌러 켜세요.",
+                "기관 보안 지침을 확인하셨으면 [확인]을 눌러 켜세요.",
                 "Gmail 알림 켜기", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
             if (ans != DialogResult.OK) _gmEnabled.Checked = false;
         };
@@ -254,6 +254,13 @@ public sealed class SettingsForm : Form
         Full(Section("실행"));
         Full(_closeToTray);
         Full(_autoStart);
+
+        Full(Section("고급"));
+        var findCriteria = new Button { Text = "알림 기준 찾기", AutoSize = true, Enabled = onFindCriteria is not null };
+        findCriteria.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); onFindCriteria?.Invoke(); };
+        Full(findCriteria);
+        Full(Hint("※ 평소에는 쓸 일이 없습니다. 웹메일 화면이 바뀌어 새 메일 알림이 멈췄을 때만, 받은메일함 화면을 띄운 채 눌러\n" +
+                  "   화면의 숫자 가운데 '안읽은 메일 수'를 직접 고릅니다. (지금 기준은 아래 '상태'의 새로고침 프레임)"));
 
         Full(Section("상태"));
         Full(new Label
@@ -357,8 +364,7 @@ public sealed class SettingsForm : Form
             return;
         }
         var home = _home.Text.Trim();
-        if (home.Length == 0) home = AppSettings.DefaultHomeUrl;
-        if (!home.Contains("://")) home = "https://" + home;
+        if (home.Length > 0 && !home.Contains("://")) home = "https://" + home;
         _s.HomeUrl = home;
         if (_s.CountRegex != _regex.Text || _s.CountIndex != (int)_index.Value)
         {
@@ -423,7 +429,7 @@ public sealed class SettingsForm : Form
         catch { /* 무시 */ }
     }
 
-    private static bool IsAutoStart()
+    internal static bool IsAutoStart()
     {
         using var k = Registry.CurrentUser.OpenSubKey(RunKey);
         return k?.GetValue(RunName) is string;
