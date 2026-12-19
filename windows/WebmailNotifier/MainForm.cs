@@ -65,10 +65,17 @@ public sealed class MainForm : Form
         Icon = Icons.Create(size: 32);
 
         var bar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
-        bar.Items.Add(Btn("지금 확인", () => _ = RunCheckAsync(manual: true)));
-        bar.Items.Add(Btn("알림 받을 메일함", () => _ = PickFoldersAsync()));
-        bar.Items.Add(Btn("설정", OpenSettings));
-        bar.Items.Add(Btn("알림 강조·로그인 도움", OpenExtraSettings));
+        // v0.7.2: 맨 위 메뉴는 세 개만(짧은 이름 + 마우스 올리면 설명). 나머지는 [설정 ▾] 안으로.
+        bar.Items.Add(Btn("🔄 새 메일 확인", () => _ = RunCheckAsync(manual: true), "지금 바로 새 메일이 있는지 확인합니다."));
+        bar.Items.Add(Btn("📂 메일함 고르기", () => _ = PickFoldersAsync(), "알림을 받을 메일함(받은메일함·업체 등)을 체크로 고릅니다."));
+        var more = new ToolStripDropDownButton("⚙ 설정") { DisplayStyle = ToolStripItemDisplayStyle.Text, ToolTipText = "알림 시간·휴대폰 알림·로그인 저장 등" };
+        more.DropDownItems.Add("기본 설정 (알림 시간·휴대폰 알림·로그인 저장)", null, (_, _) => OpenSettings());
+        more.DropDownItems.Add("중요 메일 강조·로그인 알림", null, (_, _) => OpenExtraSettings());
+        more.DropDownItems.Add(new ToolStripSeparator());
+        more.DropDownItems.Add("업데이트 확인", null, (_, _) => _ = CheckUpdateAsync(manual: true));
+        more.DropDownItems.Add("메일 기록 폴더 열기", null, (_, _) => OpenMailLogFolder());
+        more.DropDownItems.Add("끊김 기록 보기", null, (_, _) => ShowDisconnectLog());
+        bar.Items.Add(more);
 
         var statusStrip = new StatusStrip();
         statusStrip.Items.Add(_status);
@@ -79,12 +86,14 @@ public sealed class MainForm : Form
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("열기", null, (_, _) => ShowMain());
-        menu.Items.Add("지금 확인", null, (_, _) => _ = RunCheckAsync(manual: true));
+        menu.Items.Add("새 메일 확인", null, (_, _) => _ = RunCheckAsync(manual: true));
         menu.Items.Add("설정", null, (_, _) => { ShowMain(); OpenSettings(); });
-        menu.Items.Add("메일 기록 폴더 열기", null, (_, _) => OpenMailLogFolder());
-        menu.Items.Add("끊김 기록 보기", null, (_, _) => ShowDisconnectLog());
-        menu.Items.Add("업데이트 확인", null, (_, _) => _ = CheckUpdateAsync(manual: true));
-        menu.Items.Add("알림 강조·로그인 도움 설정", null, (_, _) => { ShowMain(); OpenExtraSettings(); });
+        var trayMore = new ToolStripMenuItem("기타");
+        trayMore.DropDownItems.Add("중요 메일 강조·로그인 알림", null, (_, _) => { ShowMain(); OpenExtraSettings(); });
+        trayMore.DropDownItems.Add("업데이트 확인", null, (_, _) => _ = CheckUpdateAsync(manual: true));
+        trayMore.DropDownItems.Add("메일 기록 폴더 열기", null, (_, _) => OpenMailLogFolder());
+        trayMore.DropDownItems.Add("끊김 기록 보기", null, (_, _) => ShowDisconnectLog());
+        menu.Items.Add(trayMore);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("종료 (로그아웃)", null, (_, _) => ExitApp());
         _tray.ContextMenuStrip = menu;
@@ -154,9 +163,9 @@ public sealed class MainForm : Form
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "메일 기록 폴더", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     }
 
-    private static ToolStripButton Btn(string text, Action onClick)
+    private static ToolStripButton Btn(string text, Action onClick, string? tip = null)
     {
-        var b = new ToolStripButton(text) { DisplayStyle = ToolStripItemDisplayStyle.Text };
+        var b = new ToolStripButton(text) { DisplayStyle = ToolStripItemDisplayStyle.Text, ToolTipText = tip ?? text };
         b.Click += (_, _) => onClick();
         return b;
     }

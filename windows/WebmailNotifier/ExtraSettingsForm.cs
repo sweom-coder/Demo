@@ -16,7 +16,7 @@ public sealed class ExtraSettingsForm : Form
     public ExtraSettingsForm(AppSettings s, string sessionSummary)
     {
         _s = s;
-        Text = "알림 강조·로그인 도움 - 업무메일 알리미";
+        Text = "중요 메일 강조·로그인 알림 - 업무메일 알리미";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;

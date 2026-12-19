@@ -8,7 +8,7 @@ public sealed class SettingsForm : Form
     private readonly TextBox _home = new() { Width = 420 };
     private readonly TextBox _regex = new() { Width = 330 };
     private readonly NumericUpDown _index = Num(0, 50);
-    private readonly TextBox _folders = new() { Width = 420, PlaceholderText = "상단 [알림 받을 메일함]에서 체크로 고르는 것을 권장" };
+    private readonly TextBox _folders = new() { Width = 420, PlaceholderText = "맨 위 [메일함 고르기]에서 체크로 고르는 것을 권장" };
     private readonly TextBox _loginKw = new() { Width = 200, PlaceholderText = "예: login (선택)" };
     private readonly NumericUpDown _interval = Num(2, 120);
     private readonly NumericUpDown _start = Num(0, 24);
@@ -152,7 +152,10 @@ public sealed class SettingsForm : Form
             MessageBox.Show(this, text + "\n\n(이 결과는 클립보드에 복사됐습니다. 토큰 등 개인정보는 포함되지 않습니다.)",
                 "연결 진단", MessageBoxButtons.OK, MessageBoxIcon.Information);
         };
+        var guide = new LinkLabel { Text = "처음이세요? → 설정 방법 보기 (봇 만들기·토큰·Chat ID)", AutoSize = true, Padding = new Padding(0, 2, 0, 4) };
+        guide.LinkClicked += (_, _) => { using var g = new TelegramGuideForm(); g.ShowDialog(this); };
         Full(_tgEnabled);
+        Full(guide);
         Row("봇 토큰", Inline(_tgToken, showToken));
         Row("Chat ID", Inline(_tgChat, findChat, testSend, diag));
         Full(_tgStatus);
@@ -161,9 +164,7 @@ public sealed class SettingsForm : Form
         Full(Hint("※ '보낸 사람 + 제목'은 메일 제목이 텔레그램(해외 메신저) 서버를 거칩니다.\n" +
                   "   제목에 업무 내용이 드러날 수 있으니 기관 보안지침을 확인한 뒤 선택하세요."));
         Full(_pcDetail);
-        Full(Hint("① 텔레그램에서 @BotFather → /newbot 으로 봇을 만들고 토큰을 붙여넣기\n" +
-                  "② 휴대폰에서 만든 봇을 찾아 [시작] → ③ [찾기] → ④ [테스트 메시지 보내기]\n" +
-                  "※ 보내는 내용은 메일함 이름과 메일 수뿐입니다(보낸 사람·제목·본문 제외)."));
+        Full(Hint("순서: 봇 만들기 → 토큰 붙여넣기 → 내 봇에서 [시작] → [찾기] → [테스트 메시지 보내기]. 자세한 방법은 위 '설정 방법 보기'."));
 
         Full(Section("Claude 할 일 정리용 메일 기록"));
         var mlPick = new Button { Text = "폴더 고르기", AutoSize = true };
