@@ -49,6 +49,35 @@ public sealed class AppSettings
     public string LoginProtected { get; set; } = "";
     /// <summary>화면 표시용 아이디 앞 두 글자("ab***").</summary>
     public string LoginIdHint { get; set; } = "";
+    /// <summary>로그인 화면에서 인증 방식을 '모바일생체인증'으로 골라 둠(v0.6.7, 웹메일 기본값 OTP 대신). 로그인 버튼은 직접.</summary>
+    public bool PreferBioLogin { get; set; } = true;
+
+    /// <summary>창 크기·위치(x, y, 너비, 높이, 화면 픽셀). 비면 처음 크기(v0.6.9).</summary>
+    public int[]? WindowBounds { get; set; }
+    /// <summary>창을 최대화해 두었는지.</summary>
+    public bool WindowMaximized { get; set; }
+
+    // ── v0.6.8: 생체인증 진행 알림·세션 끊김 주기·중요 메일 강조 ──
+    /// <summary>생체인증 로그인 대기·실패·시간 초과를 PC 트레이로 알림.</summary>
+    public bool BioLoginAlerts { get; set; } = true;
+    /// <summary>생체인증 대기 시간 초과로 볼 초(60~600, 기본 180).</summary>
+    public int BioTimeoutSec { get; set; } = 180;
+    /// <summary>세션 끊김 기록으로 끊길 때가 일정하면 10분 전에 미리 알림.</summary>
+    public bool SessionWarnEnabled { get; set; } = true;
+    /// <summary>끊길 때가 가까우면(3분 전), 그리고 10분 넘게 서버 요청이 없으면 목록 프레임만 새로 고침(로그인 버튼은 누르지 않음).</summary>
+    public bool SessionRefresh { get; set; } = true;
+    /// <summary>세션이 끝난 기록(최근 40개). 메일 내용은 없음.</summary>
+    public List<SessionEnd> SessionHistory { get; set; } = new();
+    /// <summary>미리 알림을 이미 보낸 로그인(LoginAt 값).</summary>
+    public DateTime? SessionWarnedFor { get; set; }
+    /// <summary>중요 메일(국회·의원실·국토부·긴급 등) 강조: 경고 아이콘·소리·색 있는 알림창.</summary>
+    public bool ImportantEnabled { get; set; } = true;
+    /// <summary>중요 메일로 볼 낱말(쉼표로 구분). 보낸 사람·주소·제목·메일함 이름에 들어 있으면 중요.</summary>
+    public string ImportantKeywords { get; set; } = MailAlert.DefaultKeywords;
+    /// <summary>중요 메일이면 닫을 때까지 남는 색 있는 알림창(화면 오른쪽 아래).</summary>
+    public bool ImportantPopup { get; set; } = true;
+    /// <summary>중요 메일이면 경고음.</summary>
+    public bool ImportantSound { get; set; } = true;
 
     // ── 업데이트 (v0.7.0) ──
     public DateTime? LastUpdateCheck { get; set; }
@@ -211,6 +240,23 @@ public sealed class AppSettings
 
     public bool SessionExpired(DateTime now) =>
         MaxSessionHours > 0 && LoginAt is { } t && now - t > TimeSpan.FromHours(MaxSessionHours);
+}
+
+/// <summary>세션(로그인)이 끝난 기록 한 건(v0.6.8). 메일 내용은 적지 않는다.</summary>
+public sealed class SessionEnd
+{
+    public DateTime At { get; set; }
+    /// <summary>서버(웹메일이 로그아웃시킴) · 화면멈춤(알리미가 다시 접속) · 엔진(브라우저 엔진 오류) · 최대시간 · 직접</summary>
+    public string Kind { get; set; } = "";
+    public DateTime? LoginAt { get; set; }
+    /// <summary>로그인 뒤 마지막으로 정상 확인된 때까지(분). 끊긴 때는 이것과 DetectMin 사이.</summary>
+    public double AliveMin { get; set; }
+    /// <summary>로그인 뒤 끊김을 알아챈 때까지(분).</summary>
+    public double DetectMin { get; set; }
+    /// <summary>끊김을 알아챘을 때 PC 입력이 없던 시간(분).</summary>
+    public double IdleMin { get; set; }
+    /// <summary>그때 '로그인 유지'가 멈춰 있었는지(PC 미사용).</summary>
+    public bool KeepAlivePaused { get; set; }
 }
 
 public sealed class FolderWatch

@@ -17,6 +17,7 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _keepAlive = new() { Text = "웹메일 로그인 유지 (유휴 로그아웃 방지)", AutoSize = true };
     private readonly NumericUpDown _keepIdle = Num(1, 60);
     private readonly CheckBox _keepAlways = new() { Text = "PC를 안 쓸 때(자리 비움·화면 잠금)도 로그인 유지", AutoSize = true };
+    private readonly CheckBox _preferBio = new() { Text = "로그인 화면에서 '모바일생체인증'을 기본으로 골라 두기 (OTP로 바꾸려면 화면에서 직접 고름)", AutoSize = true };
     private readonly CheckBox _saveLogin = new() { Text = "로그인 정보 저장 (로그인 성공 뒤 이 PC에만 암호화 저장, 다음 로그인 화면에 칸만 채움)", AutoSize = true };
     private readonly Label _loginSaved = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
     private readonly CheckBox _preventSleep = new() { Text = "앱 실행 중 PC 절전 막기 (화면 꺼짐·잠금은 그대로, 배터리 소모 증가)", AutoSize = true };
@@ -108,6 +109,7 @@ public sealed class SettingsForm : Form
         var logout = new Button { Text = "지금 로그아웃", AutoSize = true };
         logout.Click += (_, _) => { onLogout(); DialogResult = DialogResult.Cancel; Close(); };
         Full(logout);
+        Full(_preferBio);
         Full(_saveLogin);
         var clearLogin = new Button { Text = "저장된 로그인 정보 지우기", AutoSize = true };
         clearLogin.Click += (_, _) =>
@@ -117,7 +119,7 @@ public sealed class SettingsForm : Form
             ShowLoginSaved();
         };
         Full(Inline(clearLogin, _loginSaved));
-        Full(Hint("로그인 버튼과 OTP(2차 인증)는 항상 직접 합니다. OTP는 저장하지 않습니다. 저장값은 이 윈도우 계정에서만 풀립니다(DPAPI).\n기관 보안지침상 업무용 비밀번호 저장이 허용되는지 확인하고 쓰세요. 끄면 저장된 값도 지웁니다."));
+        Full(Hint("로그인 버튼과 2차 인증(휴대폰 생체인증·OTP)은 항상 직접 합니다. OTP는 저장하지 않습니다. 저장값은 이 윈도우 계정에서만 풀립니다(DPAPI).\n기관 보안지침상 업무용 비밀번호 저장이 허용되는지 확인하고 쓰세요. 끄면 저장된 값도 지웁니다."));
 
         Full(Section("휴대폰 알림 (텔레그램)"));
         var findChat = new Button { Text = "찾기", AutoSize = true };
@@ -317,6 +319,7 @@ public sealed class SettingsForm : Form
         _maxSession.Value = Math.Clamp(_s.MaxSessionHours, 0, 24);
         _keepAlive.Checked = _s.KeepAliveEnabled;
         _saveLogin.Checked = _s.SaveLogin;
+        _preferBio.Checked = _s.PreferBioLogin;
         ShowLoginSaved();
         _keepIdle.Value = Math.Clamp(_s.KeepAliveIdleLimitMin, 1, 60);
         _keepAlways.Checked = _s.KeepAliveAlways;
@@ -373,6 +376,7 @@ public sealed class SettingsForm : Form
         _s.MaxSessionHours = (int)_maxSession.Value;
         _s.KeepAliveEnabled = _keepAlive.Checked;
         _s.SaveLogin = _saveLogin.Checked;
+        _s.PreferBioLogin = _preferBio.Checked;
         if (!_s.SaveLogin) LoginAssist.Clear(_s);
         _s.KeepAliveIdleLimitMin = (int)_keepIdle.Value;
         _s.KeepAliveAlways = _keepAlways.Checked;
@@ -418,7 +422,7 @@ public sealed class SettingsForm : Form
         catch { /* 무시 */ }
     }
 
-    private static bool IsAutoStart()
+    internal static bool IsAutoStart()
     {
         using var k = Registry.CurrentUser.OpenSubKey(RunKey);
         return k?.GetValue(RunName) is string;

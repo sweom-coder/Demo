@@ -16,6 +16,11 @@
     <Compile Include="../../WebmailNotifier/LoginAssist.cs" />
     <Compile Include="../../WebmailNotifier/Updater.cs" />
     <Compile Include="../../WebmailNotifier/RootTrust.cs" />
+    <Compile Include="../../WebmailNotifier/SessionStats.cs" />
+    <Compile Include="../../WebmailNotifier/BioWatch.cs" />
+    <Compile Include="../../WebmailNotifier/MailAlert.cs" />
+    <Compile Include="../../WebmailNotifier/DiagReport.cs" />
+    <Compile Include="../../WebmailNotifier/WindowPlacement.cs" />
     <EmbeddedResource Include="../../WebmailNotifier/Resources/mozilla-roots.pem" />
   </ItemGroup>
 </Project>

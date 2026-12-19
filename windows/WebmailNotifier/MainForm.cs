@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -30,6 +31,22 @@ public sealed class MainForm : Form
     private int _errorStreak;
     private readonly SemaphoreSlim _loginLock = new(1, 1);
     private bool _loginFilled;           // 이번에 뜬 로그인 화면에 저장된 값을 채웠는지(또는 채울 게 없는지)
+    private bool _bioPicked;             // 이번에 뜬 로그인 화면에서 '모바일생체인증' 고르기를 해 봤는지(v0.6.7, 한 화면에 한 번만)
+    private bool _bioOn;                 // 그 결과 '모바일생체인증'이 골라져 있는지
+
+    // ── v0.6.8 ──
+    private readonly BioWatch _bio = new();
+    private readonly System.Windows.Forms.Timer _bioTimer = new() { Interval = 2500 };
+    private bool _bioBusy;
+    private int _bioIdleTicks;
+    private string _lastPick = "", _lastFill = "";
+    private DateTime? _lastAssistAt;
+    private string _lastDialog = "";
+    private DateTime _lastFrameReload = DateTime.MinValue;   // 마지막으로 목록 프레임을 새로 고친(서버에 요청한) 때
+    private DateTime? _refreshedFor;                          // '끊기기 직전 새로 고침'을 한 로그인
+    private DateTime? _dropRecordedFor;                       // 세션 끝을 이미 기록한 로그인
+    private bool _sessionOk;                                  // 마지막 확인이 정상(로그인 상태)이었는지
+    private ImportantPopup? _impPopup;
 
     private DateTime _errorSince;
     private DateTime? _lastOkAt;
@@ -39,8 +56,12 @@ public sealed class MainForm : Form
     {
         _startHidden = startHidden;
         Text = $"업무메일 알리미 v{AppSettings.CurrentVersion}";
-        Size = new Size(1280, 900);
-        StartPosition = FormStartPosition.CenterScreen;
+        // v0.6.9: 처음엔 로그인 화면 전체가 여유 있게 보이는 크기(약 1950×1450, 화면의 95% 안), 그 뒤엔 마지막 크기·위치
+        StartPosition = FormStartPosition.Manual;
+        var works = Screen.AllScreens.Select(sc => sc.WorkingArea).ToList();
+        Bounds = WindowPlacement.Restore(_s.WindowBounds, works)
+                 ?? WindowPlacement.Default(Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080));
+        MinimumSize = WindowPlacement.Minimum;
         Icon = Icons.Create(size: 32);
 
         var bar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
@@ -48,6 +69,7 @@ public sealed class MainForm : Form
         bar.Items.Add(Btn("알림 받을 메일함", () => _ = PickFoldersAsync()));
         bar.Items.Add(Btn("알림 기준 찾기", () => _ = FindCriteriaAsync()));
         bar.Items.Add(Btn("설정", OpenSettings));
+        bar.Items.Add(Btn("알림 강조·로그인 도움", OpenExtraSettings));
 
         var statusStrip = new StatusStrip();
         statusStrip.Items.Add(_status);
@@ -63,6 +85,7 @@ public sealed class MainForm : Form
         menu.Items.Add("메일 기록 폴더 열기", null, (_, _) => OpenMailLogFolder());
         menu.Items.Add("끊김 기록 보기", null, (_, _) => ShowDisconnectLog());
         menu.Items.Add("업데이트 확인", null, (_, _) => _ = CheckUpdateAsync(manual: true));
+        menu.Items.Add("알림 강조·로그인 도움 설정", null, (_, _) => { ShowMain(); OpenExtraSettings(); });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("종료 (로그아웃)", null, (_, _) => ExitApp());
         _tray.ContextMenuStrip = menu;
@@ -72,6 +95,10 @@ public sealed class MainForm : Form
         _tray.Visible = true;
 
         _timer.Tick += (_, _) => OnTimer();
+        _bioTimer.Tick += async (_, _) => await BioTickAsync();
+
+        ResizeEnd += (_, _) => RememberBounds();
+        Resize += (_, _) => { if (WindowState == FormWindowState.Maximized && !_s.WindowMaximized) RememberBounds(); };
 
         if (_startHidden)
         {
@@ -83,6 +110,7 @@ public sealed class MainForm : Form
         Load += async (_, _) => await InitAsync();
         Shown += (_, _) =>
         {
+            if (!_startHidden && _s.WindowMaximized) WindowState = FormWindowState.Maximized;
             if (!_startHidden) return;
             HideToTray(silent: true);
             WindowState = FormWindowState.Normal;
@@ -105,7 +133,7 @@ public sealed class MainForm : Form
 
     private void ShowDisconnectLog()
     {
-        var text = DisconnectLog.ReadRecent();
+        var text = DisconnectLog.ReadRecent() + "\n\n[세션 끊김 주기] " + SessionStats.Analyze(_s.SessionHistory, DateTime.Now, _s.KeepAliveIdleLimitMin).Summary;
         try { Clipboard.SetText(text); } catch { /* 무시 */ }
         MessageBox.Show(this, text + "\n\n(최근 60줄, 클립보드에 복사됨. 메일 내용은 적지 않습니다.)\n파일: " + DisconnectLog.FilePath,
             "끊김 기록", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -165,6 +193,10 @@ public sealed class MainForm : Form
         core.FrameNavigationCompleted += async (_, _) => await DetectLoginAsync();
         core.NewWindowRequested += OnNewWindowRequested;
         core.ProcessFailed += OnProcessFailed;
+        // v0.6.8: 웹메일 안내창(alert·confirm)을 알리미가 직접 받는다. 창을 안 쓰는 동안 뜬 안내창이 화면 스크립트를 멈춰
+        // '응답하지 않음(멈춤)'으로 이어지던 것을 막고, 세션 관련 안내 글자를 끊김 기록에 남긴다.
+        core.Settings.AreDefaultScriptDialogsEnabled = false;
+        core.ScriptDialogOpening += OnScriptDialog;
         core.DocumentTitleChanged += (_, _) => Text = $"{core.DocumentTitle} - 업무메일 알리미 v{AppSettings.CurrentVersion}";
 
         if (string.IsNullOrWhiteSpace(_s.HomeUrl))
@@ -207,12 +239,15 @@ public sealed class MainForm : Form
             switch (kind)
             {
                 case CoreWebView2ProcessFailedKind.BrowserProcessExited:
+                    RecordSessionEnd(SessionStats.Engine);
+                    _s.Save();
                     DisconnectLog.Add("브라우저 엔진이 종료돼 알리미를 다시 시작합니다(다시 로그인 필요)");
                     SendPhone("🔒 업무메일 알리미: 브라우저 엔진이 멈춰 알리미를 다시 시작했습니다.\nPC에서 다시 로그인해 주세요.", isStatus: true);
                     RestartApp();
                     break;
                 case CoreWebView2ProcessFailedKind.RenderProcessExited:
                 case CoreWebView2ProcessFailedKind.RenderProcessUnresponsive:
+                    RecordSessionEnd(SessionStats.Engine);
                     try { _web.CoreWebView2?.Reload(); } catch (Exception ex) { DisconnectLog.Add("다시 불러오기 실패: " + ex.Message); }
                     Notify("다시 로그인해 주세요", "웹메일 화면이 멈춰 다시 불러왔습니다. 업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
                     SendPhone("🔒 업무메일 알리미: 웹메일 화면이 멈춰 다시 불러왔습니다.\nPC에서 다시 로그인해 주세요.", isStatus: true);
@@ -313,7 +348,8 @@ public sealed class MainForm : Form
                     await SaveLoginIfTypedAsync(core);
                 }
                 _prevPwVisible = pwVisible;
-                if (!pwVisible) { _loginFilled = false; return; }
+                if (!pwVisible) { _loginFilled = false; _bioPicked = false; return; }
+                StartBioWatch();
                 if (await AssistLoginFormAsync(core)) return;
             }
         }
@@ -327,19 +363,47 @@ public sealed class MainForm : Form
         }
     }
 
-    /// <summary>로그인 화면: 지켜보기 시작 + 저장된 값 채우기(한 번만). 로그인 칸을 찾았으면 true.</summary>
+    /// <summary>
+    /// 로그인 화면: '모바일생체인증' 골라 두기(v0.6.7) + 지켜보기 시작 + 저장된 값 채우기. 각각 한 화면에 한 번만.
+    /// 사용자가 그 뒤 OTP로 바꿔 골라도 다시 건드리지 않는다. 할 일을 다 했으면(또는 할 게 없으면) true.
+    /// </summary>
     private async Task<bool> AssistLoginFormAsync(CoreWebView2 core)
     {
+        string? pick = null;
+        if (_s.PreferBioLogin && !_bioPicked)
+        {
+            pick = LoginAssist.JsString(await core.ExecuteScriptAsync(LoginAssist.PickBioJs));
+            if (pick is null or "noform") return false;   // 로그인 칸이 아직 안 그려짐 → 다시 봄
+            _bioPicked = true;
+            _lastPick = pick;
+            _lastAssistAt = DateTime.Now;
+            _bioOn = pick is "ok" or "already";
+        }
+        bool bio = _s.PreferBioLogin && _bioOn;
+        if (pick == "ok" && !_s.SaveLogin)
+            _status.Text = "로그인 방식을 '모바일생체인증'으로 골라 두었습니다. [로그인]을 누른 뒤 휴대폰에서 인증하세요. (OTP로 바꾸려면 OTP를 직접 고르세요)";
         if (!_s.SaveLogin) return true;
         var watch = LoginAssist.JsString(await core.ExecuteScriptAsync(LoginAssist.WatchJs));
         if (watch is not ("ok" or "watching")) return false;
         if (_loginFilled) return true;
         var saved = LoginAssist.Load(_s, SecretStore.Unprotect);
-        if (saved is null) { _loginFilled = true; return true; }
+        if (saved is null)
+        {
+            _loginFilled = true;
+            _lastFill = "저장된 값 없음";
+            _lastAssistAt = DateTime.Now;
+            if (pick == "ok")
+                _status.Text = "로그인 방식을 '모바일생체인증'으로 골라 두었습니다. [로그인]을 누른 뒤 휴대폰에서 인증하세요. (OTP로 바꾸려면 OTP를 직접 고르세요)";
+            return true;
+        }
         var fill = LoginAssist.JsString(await core.ExecuteScriptAsync(LoginAssist.BuildFillJs(saved.Id, saved.Pw)));
         _loginFilled = fill != "noform";
+        _lastFill = fill ?? "응답 없음";
+        _lastAssistAt = DateTime.Now;
         if (fill == "ok")
-            _status.Text = $"저장된 로그인 정보({_s.LoginIdHint})를 채웠습니다. [로그인] 버튼을 누르고 OTP는 직접 입력하세요.";
+            _status.Text = bio
+                ? $"저장된 로그인 정보({_s.LoginIdHint})를 채우고 '모바일생체인증'을 골라 두었습니다. [로그인]을 누른 뒤 휴대폰에서 인증하세요."
+                : $"저장된 로그인 정보({_s.LoginIdHint})를 채웠습니다. [로그인] 버튼을 누르고 OTP는 직접 입력하세요.";
         return _loginFilled;
     }
 
@@ -393,6 +457,7 @@ public sealed class MainForm : Form
         if (now - _lastAttempt >= TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)))
             _ = RunCheckAsync(manual: false);
         KeepAlive(now);
+        SessionCare(now);
     }
 
     /// <summary>
@@ -438,6 +503,8 @@ public sealed class MainForm : Form
         PageSnapshot? page = null;
         List<MailRow> rows = new();
         var folderNew = new Dictionary<string, List<MailRow>>();
+        var folderDiag = new Dictionary<string, string>();
+        var reloadNote = "";
         try
         {
             // 목록 프레임만 새로고침 — 최상위는 건드리지 않음.
@@ -446,8 +513,12 @@ public sealed class MainForm : Form
             {
                 var reloaded = await JsAsync(core,
                     MailAnalyzer.BuildReloadFrameJs(_s.RefreshFramePath, _s.RefreshFrameUrl));
+                reloadNote = reloaded == "true" ? "함" : $"안 함({reloaded.Trim('"')})";
                 if (reloaded == "true")
+                {
+                    _lastFrameReload = DateTime.Now;
                     await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(_s.RenderWaitSec, 1, 30)));
+                }
             }
             page = MailAnalyzer.ParseScriptResult(await JsAsync(core, MailAnalyzer.ExtractJs));
             // 최상위 이동이 실패로 기록됐어도(다운로드·중단된 이동 등) 화면이 웹메일이면 정상으로 본다.
@@ -475,7 +546,7 @@ public sealed class MainForm : Form
                 }
                 // 받은메일함 밖 메일함(업체·국토부 등)의 숫자가 늘었으면 그 목록만 잠깐 띄워 보낸 사람·제목을 읽는다
                 if (_inboxShown && (manual || NotInActiveUse))
-                    folderNew = await ReadFolderRowsAsync(core, page, rows);
+                    folderNew = await ReadFolderRowsAsync(core, page, rows, folderDiag);
             }
         }
         catch (Exception ex)
@@ -491,7 +562,11 @@ public sealed class MainForm : Form
         {
             _errorStreak++;
             if (_errorStreak == 1) _errorSince = DateTime.Now;
-            await RecoverAsync(core, manual, r.Message);
+            var snip = page is null ? "" : MailAnalyzer.ScreenSnippet(page);
+            if (page is not null && !_topNavFailed && MailAnalyzer.LooksSessionEnded(page))
+                SessionEndedScreen(core, manual, snip);
+            else
+                await RecoverAsync(core, manual, r.Message + (snip.Length > 0 ? $" [화면: {snip}]" : ""));
             if (_errorStreak >= 3 && !_s.DisconnectNotified && !manual && _topNavFailed)
             {
                 Notify("웹메일 연결 끊김", "웹메일에 연결하지 못하고 있습니다. 인터넷 연결을 확인해 주세요.", ToolTipIcon.Warning);
@@ -502,7 +577,9 @@ public sealed class MainForm : Form
         else
         {
             if (_errorStreak > 0)
-                DisconnectLog.Add($"다시 읽힘: {r.Message} ({_errorStreak}번 실패 뒤, {(DateTime.Now - _errorSince).TotalMinutes:0}분 만)");
+                DisconnectLog.Add(r.Status == CheckStatus.LoginRequired
+                    ? $"로그인 화면으로 바뀜(다시 로그인 필요, 복구 아님) ({_errorStreak}번 실패 뒤, {(DateTime.Now - _errorSince).TotalMinutes:0}분 만)"
+                    : $"다시 읽힘: {r.Message} ({_errorStreak}번 실패 뒤, {(DateTime.Now - _errorSince).TotalMinutes:0}분 만)");
             _errorStreak = 0;
             if (_s.DisconnectNotified)
             {
@@ -511,6 +588,8 @@ public sealed class MainForm : Form
             }
         }
 
+        var prevCounts = _s.Folders.GroupBy(f => f.Name).ToDictionary(g => g.Key, g => g.First().LastCount);
+        _sessionOk = r.Status == CheckStatus.Ok;
         switch (r.Status)
         {
             case CheckStatus.Ok:
@@ -521,6 +600,7 @@ public sealed class MainForm : Form
                 SetTrayIcon(r.Count);
                 break;
             case CheckStatus.LoginRequired:
+                RecordSessionEnd(SessionStats.Server);
                 SetTrayIcon(-1, warn: true);
                 if (!manual && !_s.SessionNotified)
                 {
@@ -535,8 +615,7 @@ public sealed class MainForm : Form
         UpdateStatus();
 
         if (manual)
-            MessageBox.Show(this, r.Message + (r.Status == CheckStatus.Ok ? FolderSummary() : FolderSummaryStale()) + (r.Status == CheckStatus.Ok ? RowsSummary(page, rows) : ""), "확인 결과", MessageBoxButtons.OK,
-                r.Status == CheckStatus.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            await ShowDiagAsync(r, page, rows, reloadNote, folderDiag, prevCounts);
     }
 
     /// <summary>
@@ -641,6 +720,7 @@ public sealed class MainForm : Form
                 break;
             case Recovery.Step.ReconnectHome:
                 DisconnectLog.Add($"화면 못 읽음({_errorStreak}번째): {reason} → 첫 화면으로 다시 접속(다시 로그인 필요)");
+                RecordSessionEnd(SessionStats.Stuck);
                 try { core.Navigate(_s.HomeUrl); } catch (Exception ex) { DisconnectLog.Add("다시 접속 실패: " + ex.Message); }
                 Notify("다시 로그인해 주세요", "웹메일 화면이 멈춰 다시 접속했습니다. 업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
                 SendPhone("🔒 업무메일 알리미: 웹메일 화면이 멈춰 다시 접속했습니다.\nPC에서 다시 로그인해 주세요. 그동안 새 메일 알림이 오지 않습니다.", isStatus: true);
@@ -659,16 +739,20 @@ public sealed class MainForm : Form
     /// 감시 메일함 중 안읽은 수가 늘어난 곳만, 메일함 이름을 눌러 그 **목록**을 띄우고 줄(보낸 사람·제목)을 읽은 뒤 받은메일함으로 돌아온다.
     /// 메일은 열지 않으므로 읽음 처리되지 않는다. 메일 작성 중이면 아무것도 누르지 않는다. 메일함 숫자(LastCount)는 여기서 바꾸지 않는다.
     /// </summary>
-    private async Task<Dictionary<string, List<MailRow>>> ReadFolderRowsAsync(CoreWebView2 core, PageSnapshot page, List<MailRow> inboxRows)
+    private async Task<Dictionary<string, List<MailRow>>> ReadFolderRowsAsync(CoreWebView2 core, PageSnapshot page, List<MailRow> inboxRows,
+        Dictionary<string, string> diag, List<FolderWatch>? test = null)
     {
         var result = new Dictionary<string, List<MailRow>>();
         var targets = new List<(FolderWatch f, int inc)>();
-        foreach (var f in _s.Folders)
-        {
-            var n = MailAnalyzer.ExtractFolderCount(page, f.Name, _s.RefreshFramePath);
-            if (n is { } c && f.LastCount >= 0 && c > f.LastCount) targets.Add((f, c - f.LastCount));
-        }
+        if (test is not null) targets.AddRange(test.Select(f => (f, 0)));
+        else
+            foreach (var f in _s.Folders)
+            {
+                var n = MailAnalyzer.ExtractFolderCount(page, f.Name, _s.RefreshFramePath);
+                if (n is { } c && f.LastCount >= 0 && c > f.LastCount) targets.Add((f, c - f.LastCount));
+            }
         if (targets.Count == 0) return result;
+        foreach (var (f, _) in targets.Skip(MaxFolderVisits)) diag[f.Name] = $"늘었지만 이번엔 건너뜀(한 번에 {MaxFolderVisits}개까지)";
         var inboxKeys = inboxRows.Select(x => x.Key).ToList();
         var wait = TimeSpan.FromSeconds(Math.Clamp(_s.RenderWaitSec, 1, 30));
         bool visited = false;
@@ -677,8 +761,8 @@ public sealed class MainForm : Form
             foreach (var (f, inc) in targets.Take(MaxFolderVisits))
             {
                 var res = (await JsAsync(core, MailList.BuildOpenFolderJs(f.Name), 10)).Trim('"');
-                if (res == "editing") { DisconnectLog.Add($"메일함 목록 읽기: 작성 중인 글이 있어 '{f.Name}'을 누르지 않음"); break; }
-                if (res != "ok") { DisconnectLog.Add($"메일함 목록 읽기: '{f.Name}' 누르기 실패({res})"); continue; }
+                if (res == "editing") { DisconnectLog.Add($"메일함 목록 읽기: 작성 중인 글이 있어 '{f.Name}'을 누르지 않음"); diag[f.Name] = "작성 중인 글이 있어 누르지 않음"; break; }
+                if (res != "ok") { DisconnectLog.Add($"메일함 목록 읽기: '{f.Name}' 누르기 실패({res})"); diag[f.Name] = $"메일함 이름 누르기 실패({res})"; continue; }
                 visited = true;
                 await Task.Delay(wait);
                 var p2 = MailAnalyzer.ParseScriptResult(await JsAsync(core, MailAnalyzer.ExtractJs));
@@ -688,15 +772,23 @@ public sealed class MainForm : Form
                 bool sameAsInbox = rows.Count > 0 && rows.Select(x => x.Key).SequenceEqual(inboxKeys);
                 // 눌러도 목록이 바뀌지 않았으면 쓰지 않는다. 머리글을 못 읽었으면 받은메일함과 다른 줄일 때만 그 메일함 목록으로 본다.
                 bool ok = !stillInbox && !sameAsInbox && (shown == true || (shown is null && rows.Count > 0 && inboxKeys.Count > 0));
-                if (!ok) { DisconnectLog.Add($"메일함 목록 읽기: '{f.Name}' 목록이 뜨지 않음(머리글 {shown?.ToString() ?? "없음"}, 줄 {rows.Count})"); continue; }
+                if (!ok)
+                {
+                    DisconnectLog.Add($"메일함 목록 읽기: '{f.Name}' 목록이 뜨지 않음(머리글 {shown?.ToString() ?? "없음"}, 줄 {rows.Count})");
+                    diag[f.Name] = $"목록이 뜨지 않음(머리글 {(shown is null ? "못 찾음" : shown == true ? "맞음" : "다름")}, 받은메일함 그대로 {(stillInbox ? "예" : "아니오")}, 줄 {rows.Count})";
+                    continue;
+                }
                 var seen = new HashSet<string>(f.SeenKeys);
                 result[f.Name] = MailList.FindNewInFolder(rows, seen, inc);
-                if (rows.Count > 0) f.SeenKeys = MailList.Remember(f.SeenKeys, rows);
+                diag[f.Name] = $"목록 {rows.Count}줄 읽음(안읽음 {rows.Count(x => x.Unread)}줄, 머리글 {(shown == true ? "맞음" : "못 찾음")})" +
+                               (test is null ? $", 새 메일 {result[f.Name].Count}통" : ", 시험이라 본 기록에는 안 넣음");
+                if (rows.Count > 0 && test is null) f.SeenKeys = MailList.Remember(f.SeenKeys, rows);
             }
         }
         catch (Exception ex)
         {
             DisconnectLog.Add("메일함 목록 읽기 오류: " + ex.Message);
+            diag["↩ 오류"] = ex.Message;
         }
         finally
         {
@@ -708,6 +800,7 @@ public sealed class MainForm : Form
                     var back = (await JsAsync(core, MailList.OpenInboxJs, 10)).Trim('"');
                     if (back != "ok") DisconnectLog.Add($"메일함 목록 읽기: 받은메일함으로 돌아가기 실패({back})");
                     else await Task.Delay(wait);
+                    diag["↩ 받은메일함으로 돌아오기"] = back == "ok" ? "됨" : $"실패({back})";
                 }
                 catch (Exception ex) { DisconnectLog.Add("받은메일함으로 돌아가기 오류: " + ex.Message); }
             }
@@ -719,22 +812,6 @@ public sealed class MainForm : Form
     {
         try { return MailList.Parse(await JsAsync(core, MailList.ReadRowsJs)); }
         catch { return new(); }
-    }
-
-    /// <summary>[지금 확인] 결과 창에 붙이는 메일 목록 읽기 점검(PC 화면에만 표시, 외부 전송 없음).</summary>
-    private static string RowsSummary(PageSnapshot? page, List<MailRow> rows)
-    {
-        if (page is null) return "";
-        if (!MailAnalyzer.InboxListShown(page))
-            return rows.Count == 0
-                ? "\n\n[메일 목록 읽기] 받은메일함 목록이 화면에 없고, 메일 줄도 읽지 못했습니다."
-                : $"\n\n[메일 목록 읽기] 메일 줄 {rows.Count}개를 읽었지만 '받은메일함 N / M통' 글자를 못 찾아 받은메일함으로 보지 않았습니다(알림·기록·Gmail에 안 씀). 이 창을 캡처해 주세요.";
-        if (rows.Count == 0)
-            return "\n\n[메일 목록 읽기] 받은메일함 목록에서 메일 줄을 찾지 못했습니다. 새 메일 알림에 보낸 사람·제목이 나오지 않습니다.";
-        var sample = rows.Take(3).Select(m =>
-            $"· {(m.Unread ? "●" : "○")} {MailList.NameOnly(m.Sender)} | {MailList.Short(m.Subject, 40)} | {m.Date}");
-        return $"\n\n[메일 목록 읽기] {rows.Count}줄 읽음 (●안읽음 {rows.Count(m => m.Unread)}줄). 위에서 3줄:\n" +
-               string.Join("\n", sample) + "\n보낸 사람·제목이 바뀌어 보이면 이 창을 캡처해 주세요.";
     }
 
     /// <summary>
@@ -780,6 +857,7 @@ public sealed class MainForm : Form
         QueueGmail(unseen, r.Count);
         if (inboxRows.Count > 0) _s.SeenMailKeys = MailList.Remember(_s.SeenMailKeys, inboxRows);
 
+        var prevFolderCounts = _s.Folders.GroupBy(f => f.Name).ToDictionary(g => g.Key, g => g.First().LastCount);
         foreach (var f in _s.Folders)
         {
             var n = MailAnalyzer.ExtractFolderCount(page, f.Name, _s.RefreshFramePath);
@@ -794,35 +872,380 @@ public sealed class MainForm : Form
         }
 
         if (parts.Count == 0) return;
-        // 다른 메일함에서 읽은 새 메일은 [메일함] 표시를 붙여 함께 알린다(받은메일함 것 다음에)
+        // v0.6.8: PC 알림은 메일함을 따로 적고 중요 메일(국회·의원실·국토부·긴급 등)을 앞세워 강조한다. 텔레그램은 예전 그대로.
+        var kws = MailAlert.ParseKeywords(_s.ImportantKeywords);
+        var items = newMails.Select(m => MailAlert.Classify(m, "받은메일함", kws, _s.ImportantEnabled)).ToList();
+        var impFolders = new List<(string Folder, string Hit, int Inc)>();
+        foreach (var name in folderHits)
+        {
+            if (folderNew.TryGetValue(name, out var fr0))
+                items.AddRange(fr0.Select(m => MailAlert.Classify(m, name, kws, _s.ImportantEnabled)));
+            if (MailAlert.FolderHit(name, kws, _s.ImportantEnabled) is { } fh)
+                impFolders.Add((name, fh, Math.Max(0, (MailAnalyzer.ExtractFolderCount(page, name, _s.RefreshFramePath) ?? 0) - (prevFolderCounts.TryGetValue(name, out var pc) ? pc : 0))));
+        }
+        // 다른 메일함에서 읽은 새 메일은 [메일함] 표시를 붙여 함께 알린다(받은메일함 것 다음에) — 텔레그램용
         foreach (var name in folderHits)
             if (folderNew.TryGetValue(name, out var fr))
                 newMails.AddRange(fr.Select(m => m with { Subject = $"[{name}] {m.Subject}" }));
         if (newMails.Count > 8) newMails = newMails.Take(8).ToList();
-        var title = folderHits.Count > 0
-            ? $"[{string.Join(", ", folderHits)}] 새 메일"
-            : $"새 메일 {total}통";
-        var pcText = _s.PcDetail && newMails.Count > 0
-            ? string.Join("\n", newMails.Select(m => $"{MailList.NameOnly(m.Sender)}: {MailList.Short(m.Subject, 70)}")) +
-              (folderHits.Count > 0 ? "\n" + string.Join(", ", parts) : "") + $"\n(받은메일함 안읽음 {r.Count}통)"
-            : string.Join(", ", parts) + $"  (받은메일함 안읽음 {r.Count}통)";
-        Notify(title, pcText.Length > 250 ? pcText[..250] + "…" : pcText, ToolTipIcon.Info);
+        var (title, pcText, important) = MailAlert.BuildPc(items, parts, folderHits, impFolders.Select(x => x.Hit).ToList(), r.Count, _s.PcDetail, total);
+        Notify(title, pcText, important ? ToolTipIcon.Warning : ToolTipIcon.Info);
+        if (important)
+        {
+            if (_s.ImportantSound) System.Media.SystemSounds.Exclamation.Play();
+            if (_s.ImportantPopup) ShowImportantPopup(title, MailAlert.PopupLines(items, impFolders, _s.PcDetail));
+        }
         SendPhone(Telegram.NewMailMessage(folderHits, parts, r.Count, newMails, _s.PhoneDetail), isStatus: false);
     }
 
-    /// <summary>확인에 실패했을 때: 메일함 숫자는 지금 읽은 값이 아니라 마지막으로 읽은 값임을 밝힌다.</summary>
-    private string FolderSummaryStale()
+    // ───────────────────────── v0.6.8: 점검 결과 창 ─────────────────────────
+
+    private async Task ShowDiagAsync(CheckResult r, PageSnapshot? page, List<MailRow> rows, string reloadNote,
+        Dictionary<string, string> folderDiag, Dictionary<string, int> prevCounts)
     {
-        var f = FolderSummary();
-        if (f.Length == 0) return "";
-        var when = _lastOkAt is { } t ? t.ToString("HH:mm") : "?";
-        return $"\n\n[아래 메일함 숫자는 지금 읽은 값이 아니라 마지막으로 읽은 값({when})입니다]" + f +
-               "\n\n자동 복구를 시도했습니다. 트레이 메뉴 [끊김 기록 보기]에서 과정을 볼 수 있습니다.";
+        var core = _web.CoreWebView2;
+        LoginAssist.LoginState? login = null;
+        if (core is not null && (r.Status != CheckStatus.Ok || page?.PwVisible == true))
+            try { login = LoginAssist.ParseState(await JsAsync(core, LoginAssist.LoginStateJs, 5)); } catch { /* 화면 멈춤 */ }
+        var d = new DiagReport.Data
+        {
+            Version = AppSettings.CurrentVersion,
+            At = DateTime.Now,
+            Status = r.Message,
+            Kind = r.Status,
+            TopNavFailed = _topNavFailed,
+            LooksWebmail = page is not null && MailAnalyzer.LooksLikeWebmail(page),
+            PwVisible = page?.PwVisible == true,
+            CriteriaSet = !string.IsNullOrWhiteSpace(_s.CountRegex),
+            InboxHeader = page is not null && MailAnalyzer.InboxListShown(page),
+            FramePath = _s.RefreshFramePath,
+            FrameUrl = _s.RefreshFrameUrl,
+            FrameReload = reloadNote,
+            Screen = page is null ? "" : MailAnalyzer.ScreenSnippet(page),
+            Rows = rows,
+            Folders = FolderLines(page, folderDiag, prevCounts),
+            Login = login,
+            LastPick = _lastPick,
+            LastFill = _lastFill,
+            LastAssistAt = _lastAssistAt,
+            LoginSaved = !string.IsNullOrEmpty(_s.LoginProtected),
+            LoginHint = _s.LoginIdHint,
+            PreferBio = _s.PreferBioLogin,
+            BioAlerts = _s.BioLoginAlerts,
+            BioState = BioStateText(),
+            AutoStart = SafeAutoStart(),
+            LoginAt = _s.LoginAt,
+            Session = SessionStats.Analyze(_s.SessionHistory, DateTime.Now, _s.KeepAliveIdleLimitMin).Summary,
+            LastDialog = _lastDialog,
+            RecentLog = DisconnectLog.ReadRecent(6).Split('\n').Select(x => x.TrimEnd('\r')).Where(x => x.Length > 0).ToList(),
+            Phone = !_s.TelegramEnabled ? "꺼짐" : (_s.PhoneDetail switch { 0 => "켜짐(메일 수만)", 1 => "켜짐(보낸 사람까지)", _ => "켜짐(보낸 사람+제목)" }) +
+                    (_s.LastPhoneError.Length > 0 ? " · 마지막 실패 " + _s.LastPhoneError : ""),
+            Gmail = _s.GmailAlertEnabled ? (_s.LastGmailError.Length == 0 ? "켜짐" : "실패 " + _s.LastGmailError) : "꺼짐",
+            MailLog = _s.MailLogEnabled ? (_s.LastMailLogError.Length == 0 ? "켜짐" : "실패 " + _s.LastMailLogError) : "꺼짐",
+            Important = _s.ImportantEnabled
+                ? $"켜짐 (낱말 {MailAlert.ParseKeywords(_s.ImportantKeywords).Count}개{(_s.ImportantPopup ? ", 빨간 알림창" : "")}{(_s.ImportantSound ? ", 경고음" : "")})"
+                : "꺼짐",
+        };
+        using var f = new DiagForm(d, r.Status == CheckStatus.Ok,
+            r.Status == CheckStatus.Ok && _s.Folders.Count > 0 ? (Func<Task<List<DiagReport.FolderLine>>>)(() => TestFolderListsAsync(prevCounts)) : null,
+            ShowDisconnectLog);
+        f.ShowDialog(this);
     }
 
-    private string FolderSummary() =>
-        _s.Folders.Count == 0 ? "" :
-        "\n" + string.Join("\n", _s.Folders.Select(f => $"· {f.Name}: {(f.LastCount >= 0 ? f.LastCount + "통" : "확인 안 됨")}"));
+    private static bool SafeAutoStart()
+    {
+        try { return SettingsForm.IsAutoStart(); } catch { return false; }
+    }
+
+    private string BioStateText() => _bio.Current switch
+    {
+        BioWatch.State.Idle => "",
+        BioWatch.State.Ready => "로그인 화면에서 생체인증이 골라져 있음(로그인 버튼 기다림)",
+        BioWatch.State.Waiting => $"휴대폰 인증 기다리는 중({(int)(DateTime.Now - _bio.Since).TotalSeconds}초째)",
+        BioWatch.State.Failed => $"실패({_bio.Since:HH:mm:ss}) {_bio.LastFail}",
+        BioWatch.State.TimedOut => $"시간 초과({_bio.Since:HH:mm:ss})",
+        BioWatch.State.Done => $"로그인 완료({_bio.Since:HH:mm:ss})",
+        _ => "",
+    };
+
+    private List<DiagReport.FolderLine> FolderLines(PageSnapshot? page, Dictionary<string, string> diag, Dictionary<string, int> prevCounts)
+    {
+        var list = new List<DiagReport.FolderLine>();
+        foreach (var f in _s.Folders)
+        {
+            int? now = page is null ? null : MailAnalyzer.ExtractFolderCount(page, f.Name, _s.RefreshFramePath);
+            var prev = prevCounts.TryGetValue(f.Name, out var p) ? p : f.LastCount;
+            var res = diag.TryGetValue(f.Name, out var x) ? x
+                : now is null ? "화면에서 이 메일함을 못 찾음"
+                : prev >= 0 && now > prev ? "늘었지만 목록은 안 읽음(창을 쓰는 중이었거나 받은메일함 화면이 아님)"
+                : "숫자 그대로 → 목록은 안 읽음(늘었을 때만 읽음)";
+            list.Add(new DiagReport.FolderLine(f.Name, now, prev, res));
+        }
+        foreach (var kv in diag.Where(k => k.Key.StartsWith("↩")))
+            list.Add(new DiagReport.FolderLine(kv.Key, null, -1, kv.Value));
+        return list;
+    }
+
+    /// <summary>점검 창의 [감시 메일함 목록 읽기 시험]: 감시 메일함 최대 3곳의 이름을 눌러 목록을 읽어 보고 받은메일함으로 돌아온다(메일은 열지 않음).</summary>
+    private async Task<List<DiagReport.FolderLine>> TestFolderListsAsync(Dictionary<string, int> prevCounts)
+    {
+        var core = _web.CoreWebView2 ?? throw new InvalidOperationException("웹메일 화면이 아직 없습니다.");
+        if (_checking) throw new InvalidOperationException("지금 새 메일을 확인하는 중입니다. 잠시 뒤 다시 눌러 주세요.");
+        _checking = true;
+        try
+        {
+            var page = MailAnalyzer.ParseScriptResult(await JsAsync(core, MailAnalyzer.ExtractJs));
+            if (!MailAnalyzer.InboxListShown(page))
+                throw new InvalidOperationException("받은메일함 목록 화면에서 눌러 주세요(시험 뒤 받은메일함으로 돌아오기 위함).");
+            var inbox = await ReadRowsAsync(core);
+            var kws = MailAlert.ParseKeywords(_s.ImportantKeywords);
+            var skip = new Regex(@"스팸|휴지통|보낸|임시|비우기|사용량|청구서|나에게|첨부한");
+            var pick = _s.Folders
+                .Where(f => !skip.IsMatch(f.Name) && MailAnalyzer.ExtractFolderCount(page, f.Name, _s.RefreshFramePath) is not null)
+                .OrderBy(f => MailAlert.Match(kws, f.Name) is null ? 1 : 0)
+                .ThenByDescending(f => MailAnalyzer.ExtractFolderCount(page, f.Name, _s.RefreshFramePath) ?? 0)
+                .Take(MaxFolderVisits).ToList();
+            var diag = new Dictionary<string, string>();
+            if (pick.Count == 0) diag["↩ 시험"] = "화면에서 찾은 감시 메일함이 없습니다(스팸·휴지통·보낸메일함 등은 시험에서 뺌).";
+            else await ReadFolderRowsAsync(core, page, inbox, diag, pick);
+            var lines = FolderLines(page, diag, prevCounts);
+            // 시험한 메일함을 위로
+            return lines.OrderBy(l => diag.ContainsKey(l.Name) ? 0 : 1).ToList();
+        }
+        finally { _checking = false; }
+    }
+
+    private void OpenExtraSettings()
+    {
+        using var f = new ExtraSettingsForm(_s, SessionStats.Analyze(_s.SessionHistory, DateTime.Now, _s.KeepAliveIdleLimitMin).Summary);
+        if (f.ShowDialog(this) == DialogResult.OK)
+        {
+            _s.Save();
+            if (!_s.BioLoginAlerts) { _bioTimer.Stop(); _bio.Reset(); }
+        }
+    }
+
+    // ───────────────────────── v0.6.8: 웹메일 안내창 ─────────────────────────
+
+    private static readonly Regex SessionDialogRe = new(@"세션|로그아웃|로그인|만료|중복|접속|인증|시간\s*초과|연장|비밀번호|OTP|생체", RegexOptions.IgnoreCase);
+    private static readonly Regex ExtendRe = new(@"연장|계속\s*(사용|이용)|로그인\s*(상태\s*)?유지", RegexOptions.None);
+
+    private static string KindName(CoreWebView2ScriptDialogKind k) => k switch
+    {
+        CoreWebView2ScriptDialogKind.Alert => "안내",
+        CoreWebView2ScriptDialogKind.Confirm => "확인",
+        CoreWebView2ScriptDialogKind.Prompt => "입력",
+        CoreWebView2ScriptDialogKind.Beforeunload => "페이지 나가기",
+        _ => k.ToString(),
+    };
+
+    /// <summary>
+    /// 웹메일 안내창(v0.6.8). 창을 쓰는 중이면 지금처럼 사용자에게 그대로 보여 준다.
+    /// 창을 안 쓰는 중(트레이·최소화·자리 비움)이면 아무도 누를 수 없어 화면이 멈추므로:
+    /// 안내(alert)는 [확인]을 누른 것으로 닫고, '세션 연장' 확인창만 수락하고, 그 밖의 확인·입력창은 취소한다. 로그인 버튼은 누르지 않는다.
+    /// 세션·로그인 관련 안내 글자만 끊김 기록에 남긴다(다른 안내는 글자 수만).
+    /// </summary>
+    private void OnScriptDialog(object? sender, CoreWebView2ScriptDialogOpeningEventArgs e)
+    {
+        if (_loggingOut) { e.Accept(); return; }
+        var kind = e.Kind;
+        var msg = (e.Message ?? "").Trim();
+        bool related = SessionDialogRe.IsMatch(msg);
+        var shown = msg.Length == 0 ? "(글자 없음)" : related ? MailList.Short(Regex.Replace(msg, @"\s+", " "), 120) : $"(업무 내용일 수 있어 생략, {msg.Length}자)";
+        _lastDialog = $"{DateTime.Now:MM-dd HH:mm} {KindName(kind)}창: {shown}";
+        if (NotInActiveUse)
+        {
+            switch (kind)
+            {
+                case CoreWebView2ScriptDialogKind.Alert:
+                    e.Accept();
+                    DisconnectLog.Add($"웹메일 안내창 자동 닫음(창을 안 쓰는 중): {shown}");
+                    return;
+                case CoreWebView2ScriptDialogKind.Confirm when ExtendRe.IsMatch(msg) && !msg.Contains("로그아웃"):
+                    e.Accept();
+                    DisconnectLog.Add($"세션 연장 확인창 자동 수락(창을 안 쓰는 중): {shown}");
+                    return;
+                case CoreWebView2ScriptDialogKind.Beforeunload:
+                    e.Accept();   // 최상위 이동은 알리미가 할 때만 일어남(다시 접속 등)
+                    return;
+                default:
+                    DisconnectLog.Add($"웹메일 {KindName(kind)}창 자동 취소(창을 안 쓰는 중): {shown}");
+                    return;       // Accept 하지 않으면 취소
+            }
+        }
+        if (related) DisconnectLog.Add($"웹메일 {KindName(kind)}창: {shown}");
+        var deferral = e.GetDeferral();
+        BeginInvoke(() =>
+        {
+            try
+            {
+                switch (kind)
+                {
+                    case CoreWebView2ScriptDialogKind.Alert:
+                        MessageBox.Show(this, msg, "웹메일", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        e.Accept();
+                        break;
+                    case CoreWebView2ScriptDialogKind.Confirm:
+                        if (MessageBox.Show(this, msg, "웹메일", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK) e.Accept();
+                        break;
+                    case CoreWebView2ScriptDialogKind.Beforeunload:
+                        if (MessageBox.Show(this, "이 페이지를 나가시겠습니까? 작성 중인 내용은 저장되지 않을 수 있습니다.", "웹메일",
+                                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK) e.Accept();
+                        break;
+                    case CoreWebView2ScriptDialogKind.Prompt:
+                        var v = Dialogs.Prompt(this, "웹메일", msg, e.DefaultText ?? "");
+                        if (v is not null) { e.ResultText = v; e.Accept(); }
+                        break;
+                }
+            }
+            catch { /* 창이 닫히는 중 */ }
+            finally { deferral.Complete(); }
+        });
+    }
+
+    // ───────────────────────── v0.6.8: 생체인증 진행 알림 ─────────────────────────
+
+    private void StartBioWatch()
+    {
+        if (!_s.BioLoginAlerts || _bioTimer.Enabled) return;
+        _bio.TimeoutSec = Math.Clamp(_s.BioTimeoutSec, 60, 600);
+        _bioIdleTicks = 0;
+        _bioTimer.Interval = 2500;
+        _bioTimer.Start();
+    }
+
+    /// <summary>로그인 화면을 몇 초마다 읽기만 해서(누르지 않음) 생체인증 대기·실패·시간 초과를 알린다.</summary>
+    private async Task BioTickAsync()
+    {
+        var core = _web.CoreWebView2;
+        if (_bioBusy || core is null || _loggingOut) return;
+        if (!_s.BioLoginAlerts) { _bioTimer.Stop(); _bio.Reset(); return; }
+        _bioBusy = true;
+        try
+        {
+            LoginAssist.LoginState? st;
+            try { st = LoginAssist.ParseState(await JsAsync(core, LoginAssist.LoginStateJs, 5)); }
+            catch { return; }    // 화면 전환 중·안내창이 떠 있음 → 다음에
+            if (st is null) return;
+            var before = _bio.Current;
+            var ev = _bio.Step(new BioWatch.Snap(st.Form, st.Bio == "checked", st.Wait, st.Fail, st.Webmail), DateTime.Now);
+            var min = _bio.TimeoutSec >= 120 ? $"{_bio.TimeoutSec / 60.0:0.#}분" : $"{_bio.TimeoutSec}초";
+            switch (ev)
+            {
+                case BioWatch.Event.WaitStarted:
+                    _status.Text = "휴대폰 인증을 기다리는 중입니다. 휴대폰 인증 앱 알림을 눌러 승인해 주세요.";
+                    if (NotInActiveUse || !ContainsFocus)
+                        Notify("휴대폰에서 인증을 승인해 주세요", $"웹메일 로그인 요청을 보냈습니다. 휴대폰 인증 앱 알림을 눌러 승인해 주세요. {min} 안에 끝나지 않으면 다시 알려 드립니다.", ToolTipIcon.Info);
+                    DisconnectLog.Add("생체인증 로그인: 휴대폰 인증 대기 시작" + (st.Wait.Length > 0 ? $" [안내: {MailList.Short(st.Wait, 60)}]" : ""));
+                    break;
+                case BioWatch.Event.Failed:
+                    var why = st.Fail.Length > 0 ? MailList.Short(st.Fail, 80) : "인증 없이 로그인 화면으로 돌아왔습니다";
+                    Notify("생체인증 로그인이 안 됐습니다", $"{why}\n알리미를 열어 [로그인]을 다시 누르거나 OTP로 로그인해 주세요.", ToolTipIcon.Warning);
+                    _status.Text = "생체인증 로그인 실패: " + why;
+                    DisconnectLog.Add("생체인증 로그인 실패: " + why);
+                    break;
+                case BioWatch.Event.TimedOut:
+                    Notify("휴대폰 인증 시간 초과", $"휴대폰 인증이 {min} 넘게 끝나지 않았습니다. 휴대폰 알림이 안 왔다면 알리미를 열어 [로그인]을 다시 누르거나 OTP로 로그인해 주세요.", ToolTipIcon.Warning);
+                    _status.Text = $"휴대폰 인증이 {min} 넘게 끝나지 않았습니다.";
+                    DisconnectLog.Add($"생체인증 로그인: {min} 넘게 대기(시간 초과로 알림)");
+                    break;
+                case BioWatch.Event.Succeeded:
+                    if (before is BioWatch.State.TimedOut or BioWatch.State.Failed)
+                        Notify("로그인됐습니다", "웹메일에 로그인됐습니다. 새 메일 확인을 이어 갑니다.", ToolTipIcon.Info);
+                    DisconnectLog.Add("생체인증 로그인: 완료");
+                    break;
+            }
+            _bioTimer.Interval = _bio.Active ? 2500 : 5000;
+            if (!_bio.Active && !st.Form)
+            {
+                if (++_bioIdleTicks >= 4) { _bioTimer.Stop(); if (_bio.Current == BioWatch.State.Done) _bio.Reset(); }
+            }
+            else _bioIdleTicks = 0;
+        }
+        finally { _bioBusy = false; }
+    }
+
+    // ───────────────────────── v0.6.8: 세션 끊김 주기 ─────────────────────────
+
+    /// <summary>로그인 한 번이 끝난 것을 기록(한 로그인에 한 번). 끊김 기록에도 한 줄 남긴다.</summary>
+    private void RecordSessionEnd(string kind)
+    {
+        if (_s.LoginAt is not { } la || _dropRecordedFor == la) return;
+        _dropRecordedFor = la;
+        var now = DateTime.Now;
+        double alive = _lastOkAt is { } ok && ok >= la ? (ok - la).TotalMinutes : 0;
+        double idle = UserIdle.Get().TotalMinutes;
+        _s.SessionHistory = SessionStats.Add(_s.SessionHistory, new SessionEnd
+        {
+            At = now, Kind = kind, LoginAt = la, AliveMin = Math.Round(alive, 1), DetectMin = Math.Round((now - la).TotalMinutes, 1),
+            IdleMin = Math.Round(idle, 1), KeepAlivePaused = _keepAlivePaused,
+        });
+        DisconnectLog.Add($"세션 끝({kind}): {la:MM-dd HH:mm} 로그인 → " +
+                          (alive > 0 ? $"{SessionStats.Hm(alive)}~{SessionStats.Hm((now - la).TotalMinutes)} 유지" : $"{SessionStats.Hm((now - la).TotalMinutes)} 뒤 알아챔") +
+                          $" (PC 입력 없던 시간 {idle:0}분{(_keepAlivePaused ? ", 로그인 유지 멈춤" : "")})");
+    }
+
+    /// <summary>
+    /// 화면이 '세션이 끝났다'는 안내일 때(v0.6.8): 목록 프레임을 3번 다시 불러와도 소용없으므로 바로 첫 화면(로그인 화면)으로 돌아가 알린다.
+    /// 로그인 버튼은 누르지 않는다(저장된 값 채우기·생체인증 고르기까지만).
+    /// </summary>
+    private void SessionEndedScreen(CoreWebView2 core, bool manual, string snip)
+    {
+        DisconnectLog.Add($"세션 끝 안내 화면: {snip} → 첫 화면으로 다시 접속(다시 로그인 필요)");
+        RecordSessionEnd(SessionStats.Server);
+        try { core.Navigate(_s.HomeUrl); } catch (Exception ex) { DisconnectLog.Add("다시 접속 실패: " + ex.Message); }
+        _errorStreak = 0;
+        if (!manual && !_s.SessionNotified)
+        {
+            Notify("로그인이 필요합니다", "웹메일 세션이 끊겨 로그인 화면으로 돌아왔습니다. 업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
+            SendPhone("🔒 업무메일 세션이 끊겼습니다.\nPC에서 다시 로그인해 주세요.", isStatus: true);
+            _s.SessionNotified = true;
+        }
+        if (!manual) _lastAttempt = DateTime.Now - TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)) + TimeSpan.FromSeconds(30);
+    }
+
+    /// <summary>
+    /// 세션 관리(v0.6.8, 30초마다): ① 끊길 때가 일정하면 10분 전에 미리 알림 ② 끊김 예상 3분 전,
+    /// 또는 10분 넘게 목록 프레임 새로고침(서버 요청)이 없었으면 목록 프레임만 새로 고침. 창을 쓰는 중에는 새로 고치지 않는다.
+    /// </summary>
+    private async void SessionCare(DateTime now)
+    {
+        var core = _web.CoreWebView2;
+        if (core is null || _loggingOut || _checking || !_sessionOk || _s.LoginAt is null) return;
+        var st = SessionStats.Analyze(_s.SessionHistory, now, _s.KeepAliveIdleLimitMin);
+        if (_s.SessionWarnEnabled && SessionStats.ShouldWarn(st, _s.LoginAt, _s.SessionWarnedFor, now))
+        {
+            _s.SessionWarnedFor = _s.LoginAt;
+            _s.Save();
+            Notify("웹메일 로그인이 곧 끊길 수 있습니다",
+                $"지금까지 로그인 뒤 보통 {SessionStats.Hm(st.MedianMin ?? 0)}쯤 끊겼습니다(지금 {SessionStats.Hm((now - _s.LoginAt.Value).TotalMinutes)}째). 끊기면 바로 알려 드리고 로그인 화면에 칸을 채워 둡니다.",
+                ToolTipIcon.Info);
+        }
+        if (!_s.SessionRefresh || string.IsNullOrEmpty(_s.RefreshFramePath) || !NotInActiveUse) return;
+        bool beforeDrop = SessionStats.InRefreshWindow(st, _s.LoginAt, now) && _refreshedFor != _s.LoginAt;
+        bool quiet = now - _lastFrameReload >= TimeSpan.FromMinutes(10) && _s.KeepAliveEnabled && !_keepAlivePaused;
+        if (!beforeDrop && !quiet) return;
+        if (beforeDrop) _refreshedFor = _s.LoginAt;
+        _lastFrameReload = now;
+        try
+        {
+            var res = (await JsAsync(core, MailAnalyzer.BuildReloadFrameJs(_s.RefreshFramePath, _s.RefreshFrameUrl), 10)).Trim('"');
+            if (beforeDrop) DisconnectLog.Add($"끊김 예상 3분 전: 목록 화면만 새로 고침({res})");
+        }
+        catch { /* 다음 확인에 맡김 */ }
+    }
+
+    private void ShowImportantPopup(string title, List<string> lines)
+    {
+        if (lines.Count == 0) return;
+        try
+        {
+            if (_impPopup is null || _impPopup.IsDisposed) _impPopup = new ImportantPopup(ShowMain);
+            _impPopup.AddLines(title, lines);
+            if (!_impPopup.Visible) _impPopup.Show();
+        }
+        catch { /* 알림창 실패는 무시 */ }
+    }
 
     // ───────────────────────── 로그아웃 ─────────────────────────
 
@@ -836,8 +1259,6 @@ public sealed class MainForm : Form
         var core = _web.CoreWebView2;
         if (core is null || _loggingOut) return;
         _loggingOut = true;
-
-        static void OnDialog(object? s, CoreWebView2ScriptDialogOpeningEventArgs e) => e.Accept();
 
         // start 가 true 를 돌려주면(이동이 일어날 동작을 했으면) 최상위 이동 완료를 최대 timeoutMs 기다린다
         async Task RunAndWaitNavigationAsync(Func<Task<bool>> start, int timeoutMs)
@@ -855,8 +1276,7 @@ public sealed class MainForm : Form
             }
         }
 
-        core.Settings.AreDefaultScriptDialogsEnabled = false;
-        core.ScriptDialogOpening += OnDialog;
+        // 그 사이 뜨는 확인창은 OnScriptDialog 가 자동 수락한다(_loggingOut)
         try
         {
             if (!core.Source.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
@@ -872,15 +1292,13 @@ public sealed class MainForm : Form
             }, 5000);
             await Task.Delay(500);
         }
-        finally
-        {
-            core.ScriptDialogOpening -= OnDialog;
-            core.Settings.AreDefaultScriptDialogsEnabled = true;
-        }
+        catch { /* 로그아웃 중 오류는 무시하고 쿠키를 지운다 */ }
 
         core.CookieManager.DeleteAllCookies();
         _prevPwVisible = false;
         _loginFilled = false;
+        _bioPicked = false;
+        _bio.Reset();
         _s.LoginAt = null;
         _s.Save();
         _loggingOut = false;
@@ -891,6 +1309,7 @@ public sealed class MainForm : Form
     private async Task ExpireSessionAsync()
     {
         if (_loggingOut) return;
+        RecordSessionEnd(SessionStats.MaxTime);
         await LogoutAsync(goHome: true);
         if (!_s.SessionNotified)
         {
@@ -907,6 +1326,7 @@ public sealed class MainForm : Form
 
     private async Task ManualLogoutAsync()
     {
+        RecordSessionEnd(SessionStats.Manual);
         await LogoutAsync(goHome: true);
         _s.LastCount = -1;
         _s.SessionNotified = false;
@@ -1022,6 +1442,7 @@ public sealed class MainForm : Form
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
+        RememberBounds();
         if (!_exiting && _s.CloseToTray && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
@@ -1038,6 +1459,7 @@ public sealed class MainForm : Form
         }
 
         _timer.Stop();
+        _bioTimer.Stop();
         UserIdle.PreventSleep(false);
         _tray.Visible = false;
         _tray.Dispose();
@@ -1063,10 +1485,20 @@ public sealed class MainForm : Form
         }
     }
 
+    /// <summary>창 크기·위치를 기억한다(최소화 중이거나 숨김 중이면 안 함).</summary>
+    private void RememberBounds()
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized || Opacity < 1) return;
+        _s.WindowMaximized = WindowState == FormWindowState.Maximized;
+        var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        _s.WindowBounds = new[] { b.X, b.Y, b.Width, b.Height };
+        try { _s.Save(); } catch { /* 무시 */ }
+    }
+
     public void ShowMain()
     {
         if (!Visible) Show();
-        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        if (WindowState == FormWindowState.Minimized) WindowState = _s.WindowMaximized ? FormWindowState.Maximized : FormWindowState.Normal;
         Activate();
         BringToFront();
     }

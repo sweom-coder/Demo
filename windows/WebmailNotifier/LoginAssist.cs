@@ -118,6 +118,112 @@ public static class LoginAssist
           return 'ok';
         """ + "})(" + JsonSerializer.Serialize(id) + "," + JsonSerializer.Serialize(pw) + ")";
 
+    /// <summary>
+    /// v0.6.7: 로그인 화면의 인증 방식 고르기에서 '모바일생체인증'을 골라 둔다(웹메일 기본값은 OTP).
+    /// 그 라디오 버튼을 사용자가 누른 것처럼 click() 해서 화면 스크립트(OTP 칸 숨기기 등)가 그대로 돌게 한다. 로그인 버튼은 누르지 않는다.
+    /// 라디오 글자는 연결된 label, 감싼 label, 바로 뒤 글자(다음 입력칸 전까지)에서 읽는다.
+    /// 결과: 'ok'(골랐음) | 'already'(이미 골라져 있음) | 'none'(생체인증 버튼 없음) | 'disabled' | 'failed' | 'noform'(로그인 화면 아님)
+    /// </summary>
+    public const string PickBioJs = "(function(){" + FormLibJs + """
+          var f = wnLoginForm(window, 0);
+          if (!f) return 'noform';
+          function text(r){
+            var t = [];
+            try { if (r.labels) for (var i = 0; i < r.labels.length; i++) t.push(r.labels[i].textContent || ''); } catch (x) { }
+            var n = r.nextSibling, k = 0;
+            while (n && k < 4) {
+              if (n.nodeType === 1 && (n.tagName === 'INPUT' || n.tagName === 'SELECT' || n.tagName === 'BUTTON' || (n.querySelector && n.querySelector('input,select,button')))) break;
+              t.push(n.textContent || '');
+              n = n.nextSibling; k++;
+            }
+            t.push(r.value || '', r.id || '', r.title || '');
+            return t.join(' ').replace(/\s+/g, '');
+          }
+          function find(d){
+            var rs = d.querySelectorAll('input[type=radio]');
+            for (var i = 0; i < rs.length; i++) if (/생체|bio|fido/i.test(text(rs[i]))) return rs[i];
+            return null;
+          }
+          var bio = find(f.id.ownerDocument);
+          if (!bio) wnEachWin(window, 0, function(w){ try { if (!bio) bio = find(w.document); } catch (x) { } });
+          if (!bio) return 'none';
+          if (bio.checked) return 'already';
+          if (bio.disabled) return 'disabled';
+          bio.click();
+          return bio.checked ? 'ok' : 'failed';
+        })()
+        """;
+
+    /// <summary>
+    /// v0.6.8: 로그인 화면 상태 읽기(점검 창·생체인증 진행 알림용). 아무것도 누르거나 바꾸지 않는다.
+    /// 결과(JSON 문자열): form(로그인 칸 있음)·bio(checked|unchecked|none)·otp(visible|hidden|none)·radios(라디오 글자, 최대 6개)·
+    /// wait(휴대폰 인증 대기 안내 글자)·fail(실패·시간 초과 안내 글자)·webmail(메일함 화면). 입력값은 읽지 않는다.
+    /// </summary>
+    public const string LoginStateJs = "(function(){" + FormLibJs + """
+          var f = wnLoginForm(window, 0);
+          function vis(e){
+            try { var r = e.getBoundingClientRect(), s = e.ownerDocument.defaultView.getComputedStyle(e);
+                  return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; } catch (x) { return false; }
+          }
+          function text(r){
+            var t = [];
+            try { if (r.labels) for (var i = 0; i < r.labels.length; i++) t.push(r.labels[i].textContent || ''); } catch (x) { }
+            var n = r.nextSibling, k = 0;
+            while (n && k < 4) {
+              if (n.nodeType === 1 && (n.tagName === 'INPUT' || n.tagName === 'SELECT' || n.tagName === 'BUTTON' || (n.querySelector && n.querySelector('input,select,button')))) break;
+              t.push(n.textContent || '');
+              n = n.nextSibling; k++;
+            }
+            if (!t.join('').trim()) t.push(r.value || '', r.id || '');
+            return t.join(' ').replace(/\s+/g, ' ').trim().substring(0, 20);
+          }
+          var radios = [], bio = 'none', otp = 'none', all = '';
+          wnEachWin(window, 0, function(w){
+            var d = w.document;
+            var rs = d.querySelectorAll('input[type=radio]');
+            for (var i = 0; i < rs.length; i++) {
+              var tx = text(rs[i]);
+              if (radios.length < 6) radios.push((rs[i].checked ? '◉' : '○') + tx);
+              if (bio === 'none' && /생체|bio|fido/i.test(tx + ' ' + (rs[i].value || '') + ' ' + (rs[i].id || ''))) bio = rs[i].checked ? 'checked' : 'unchecked';
+            }
+            var ins = d.querySelectorAll('input');
+            for (var j = 0; j < ins.length; j++) {
+              var e = ins[j], ty = (e.getAttribute('type') || 'text').toLowerCase();
+              if (ty === 'radio' || ty === 'checkbox' || ty === 'hidden') continue;
+              if (/otp/i.test((e.name || '') + ' ' + (e.id || ''))) { var v = vis(e) ? 'visible' : 'hidden'; if (otp !== 'visible') otp = v; }
+            }
+            try { if (d.body) all += ' ' + (d.body.innerText || '').substring(0, 4000); } catch (x) { }
+          });
+          all = all.replace(/\s+/g, ' ');
+          function snip(re){ var m = re.exec(all); if (!m) return ''; var a = Math.max(0, m.index - 15); return all.substring(a, Math.min(all.length, m.index + m[0].length + 25)).trim(); }
+          var wait = snip(/(휴대폰|휴대전화|모바일|스마트폰|앱|단말).{0,25}(인증|승인).{0,20}(요청|진행|대기|해\s*주|하여\s*주|하십시오|하세요|해주세요|바랍니다)|인증\s*(대기|요청\s*중|진행\s*중|을\s*기다리)|남은\s*시간/);
+          var fail = snip(/(인증|승인).{0,15}(시간.{0,4}초과|만료|실패|거부|거절|취소)|시간이\s*초과|유효\s*시간.{0,10}(지났|만료)/);
+          var webmail = /(받은|보낸)\s*(메일|편지)함/.test(all);
+          return JSON.stringify({ form: !!f, bio: bio, otp: otp, radios: radios, wait: wait, fail: fail, webmail: webmail });
+        })()
+        """;
+
+    public sealed record LoginState(bool Form, string Bio, string Otp, IReadOnlyList<string> Radios, string Wait, string Fail, bool Webmail);
+
+    /// <summary>LoginStateJs 결과를 읽는다. 실패하면 null.</summary>
+    public static LoginState? ParseState(string? scriptResult)
+    {
+        var json = JsString(scriptResult);
+        if (json is null) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            string S(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            var radios = r.TryGetProperty("radios", out var ra) && ra.ValueKind == JsonValueKind.Array
+                ? ra.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
+            return new LoginState(r.TryGetProperty("form", out var f) && f.ValueKind == JsonValueKind.True,
+                S("bio") is { Length: > 0 } b ? b : "none", S("otp") is { Length: > 0 } o ? o : "none", radios,
+                S("wait"), S("fail"), r.TryGetProperty("webmail", out var w) && w.ValueKind == JsonValueKind.True);
+        }
+        catch { return null; }
+    }
+
     /// <summary>ExecuteScriptAsync 결과(JSON 값)를 문자열로. null·오류면 null.</summary>
     public static string? JsString(string? r)
     {
