@@ -12,6 +12,12 @@ const expected = {
                        '[읽음]   2026/12/01 14:25 | chang.jaesung@byd.com | RE: BYD 코리아 변경신고 관련 정보'],
   'div-hidden.html':  ['[안읽음] 09:35 | 홍길동<hong@molit.go.kr> | 고시 개정(안) 검토 요청',
                        '[읽음]   26.12.01 14:05 | 이순신 | 회의 자료'],
+  'crd.html':        ["[안읽음] 2026/12/03 06:03 | 홍길동 | '26년 자동차 사이버보안 회의 (12/10 수)",
+                       '[읽음]   2026/12/02 18:08 | 김정기 | [국토부] 11/23~11/26 출장 결과 보고',
+                       '[읽음]   2026/12/02 17:43 | 이영희 | [회신]의견조회 회신'],
+  'crd-one.html':    ['[읽음]   2026/12/01 09:12 | 홍길동 | 고시 개정(안) 검토 요청'],
+  'div-meta.html':   ['[읽음]   12/02 18:08 | 홍길동 | 첫 번째 제목', '[읽음]   12/01 09:00 | 김정기 | 두 번째 제목'],
+  'crd-mail.html':   [],
 };
 (async () => {
   const js = dn('--rows-js');
@@ -20,7 +26,7 @@ const expected = {
     await p.goto('file://' + path.join(__dirname, f));
     const tmp = path.join(os.tmpdir(), f + '.json');
     fs.writeFileSync(tmp, JSON.stringify(await p.evaluate(js)));
-    const got = dn('--parse-rows', tmp).trim().split('\n');
+    const out = dn('--parse-rows', tmp).trim(); const got = out ? out.split('\n') : [];
     const ok = JSON.stringify(got) === JSON.stringify(want);
     if (!ok) fail++;
     console.log(`${ok ? '  OK  ' : '  FAIL'} ${f}\n${got.map(x => '         ' + x).join('\n')}`);

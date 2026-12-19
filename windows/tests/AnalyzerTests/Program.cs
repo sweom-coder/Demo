@@ -18,6 +18,20 @@ if (args.Length == 2 && args[0] == "--list-folders")
     Console.WriteLine("국토부=" + MailAnalyzer.ExtractFolderCount(snapF, "1 국토부", ""));
     return 0;
 }
+if (args.Length == 2 && args[0] == "--force-reload-js") { Console.Write(MailAnalyzer.BuildForceReloadFrameJs(args[1])); return 0; }
+if (args.Length >= 2 && args[0] == "--open-folder-js") { Console.Write(MailList.BuildOpenFolderJs(args[1..])); return 0; }
+if (args.Length == 1 && args[0] == "--open-inbox-js") { Console.Write(MailList.OpenInboxJs); return 0; }
+if (args.Length == 3 && args[0] == "--folder-shown")
+{
+    var snapS = MailAnalyzer.ParseScriptResult(File.ReadAllText(args[1]));
+    Console.Write($"inbox={MailAnalyzer.InboxListShown(snapS)} folder={MailAnalyzer.FolderListShown(snapS, args[2])?.ToString() ?? "null"}");
+    return 0;
+}
+if (args.Length == 1 && args[0] == "--login-watch-js") { Console.Write(LoginAssist.WatchJs); return 0; }
+if (args.Length == 1 && args[0] == "--login-take-js") { Console.Write(LoginAssist.TakeJs); return 0; }
+if (args.Length == 1 && args[0] == "--login-bio-js") { Console.Write(LoginAssist.PickBioJs); return 0; }
+if (args.Length == 1 && args[0] == "--login-state-js") { Console.Write(LoginAssist.LoginStateJs); return 0; }
+if (args.Length == 3 && args[0] == "--login-fill-js") { Console.Write(LoginAssist.BuildFillJs(args[1], args[2])); return 0; }
 if (args.Length == 1 && args[0] == "--keepalive-js") { Console.Write(MailAnalyzer.KeepAliveJs); return 0; }
 if (args.Length == 3 && args[0] == "--reload-js") { Console.Write(MailAnalyzer.BuildReloadFrameJs(args[1], args[2])); return 0; }
 
@@ -286,6 +300,342 @@ Check("야간 시간대 (23시)", night.InActiveHours(new DateTime(2026, 12, 1, 
 var ss = new AppSettings { MaxSessionHours = 10, LoginAt = new DateTime(2026, 12, 1, 8, 0, 0) };
 Check("세션 유지 (17시)", !ss.SessionExpired(new DateTime(2026, 12, 1, 17, 0, 0)));
 Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0, 0)));
+
+// 11. Claude 할 일 정리용 메일 기록 (v0.6.2)
+{
+    var dir = Path.Combine(Path.GetTempPath(), "wn-maillog-" + Guid.NewGuid().ToString("N"));
+    var now = new DateTimeOffset(2026, 12, 14, 9, 37, 5, TimeSpan.FromHours(9));
+    var a1 = new MailRow("김OO <kim@molit.go.kr|대한민국>", "[의견조회] 시행규칙 \"개정안\" 검토\n요청", "09:35", true, "45KB");
+    var a2 = new MailRow("정보보안팀<sec@kotsa.or.kr>", "보안 점검 결과 안내", "09:20", false, "12KB");
+    Check("기록: 끔이면 파일 없음(기록 호출 자체를 안 함)", !Directory.Exists(dir));
+    var seenEmpty = new HashSet<string>();
+    Check("기록: 기준 없음(첫 확인)이면 대상 없음", MailList.FindUnseen(new[] { a1, a2 }, seenEmpty).Count == 0);
+    var seenA = new HashSet<string> { a2.Key };
+    var unseen = MailList.FindUnseen(new[] { a1, a2, a1 }, seenA);
+    Check("기록: 처음 보는 줄만(중복 줄 1개로)", unseen.Count == 1 && unseen[0] == a1);
+    Check("기록: 1줄 적음", MailLog.Append(dir, unseen, now) == 1);
+    var file = MailLog.FileFor(dir, new DateTime(2026, 12, 14));
+    var lines = File.ReadAllLines(file);
+    Check("기록: 날짜별 파일 이름", Path.GetFileName(file) == "mail-2026-12-14.jsonl" && lines.Length == 1);
+    using (var jd = System.Text.Json.JsonDocument.Parse(lines[0]))
+    {
+        var e = jd.RootElement;
+        Check("기록: 항목 값", e.GetProperty("v").GetInt32() == 1 && e.GetProperty("from").GetString() == "김OO" &&
+            e.GetProperty("addr").GetString() == "@molit.go.kr" && e.GetProperty("date").GetString() == "09:35" &&
+            e.GetProperty("unread").GetBoolean() && e.GetProperty("size").GetString() == "45KB" &&
+            e.GetProperty("box").GetString() == "받은메일함" && e.GetProperty("seen").GetString() == "2026-12-14T09:37:05+09:00", lines[0]);
+        Check("기록: 따옴표·줄바꿈 든 제목도 한 줄 JSON", e.GetProperty("subject").GetString() == "[의견조회] 시행규칙 \"개정안\" 검토 요청");
+        Check("기록: 본문·첨부는 null", e.GetProperty("preview").ValueKind == System.Text.Json.JsonValueKind.Null && e.GetProperty("files").ValueKind == System.Text.Json.JsonValueKind.Null);
+        Check("기록: 한글이 그대로(이스케이프 안 됨)", lines[0].Contains("김OO") && !lines[0].Contains("\\u"));
+    }
+    var banned = new[] { "password", "pw", "otp", "token", "cookie", "body" };
+    Check("기록: 인증정보·본문 항목 없음", !banned.Any(b => lines[0].Contains($"\"{b}\"", StringComparison.OrdinalIgnoreCase)), lines[0]);
+    Check("기록: 같은 메일 다시 적지 않음(껐다 켜도)", MailLog.Append(dir, new[] { a1 }, now.AddMinutes(5)) == 0 && File.ReadAllLines(file).Length == 1);
+    var a1Tomorrow = a1 with { Date = "2026/12/14 09:35" };
+    Check("기록: 다음 날 날짜 꼴이 바뀌어도 같은 번호", MailLog.IdOf(a1Tomorrow) == MailLog.IdOf(a1) &&
+        MailLog.Append(dir, new[] { a1Tomorrow }, now.AddDays(1)) == 0);
+    Check("기록: 주소 전체 옵션", MailLog.SplitSender("김OO <kim@molit.go.kr|대한민국>", false).Addr == "kim@molit.go.kr");
+    Check("기록: 주소 없는 보낸 사람", MailLog.SplitSender("국토교통부", true) == ("국토교통부", ""));
+    // 다른 프로그램(Claude)이 읽으려고 열어 둔 상태에서도 덧붙이기
+    using (var reader = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        Check("기록: 읽는 중에도 덧붙이기", MailLog.Append(dir, new[] { a2 }, now) == 1);
+    Check("기록: README 생성", File.Exists(Path.Combine(dir, "README.txt")));
+    // 보관 기간
+    foreach (var d in new[] { 1, 13, 14, 30 }) File.WriteAllText(MailLog.FileFor(dir, new DateTime(2026, 12, 14).AddDays(-d)), "{}\n");
+    File.WriteAllText(Path.Combine(dir, "claude-정리상태.json"), "{}");
+    File.WriteAllText(Path.Combine(dir, "메모.txt"), "x");
+    var pruned = MailLog.Prune(dir, new DateTime(2026, 12, 14), 14);
+    Check("보관: 14일 지난 파일만 삭제(2개)", pruned == 2 && File.Exists(file) &&
+        File.Exists(MailLog.FileFor(dir, new DateTime(2026, 12, 1))) && !File.Exists(MailLog.FileFor(dir, new DateTime(2026, 11, 30))));
+    Check("보관: 정리 표시·다른 파일은 그대로", File.Exists(Path.Combine(dir, "claude-정리상태.json")) && File.Exists(Path.Combine(dir, "메모.txt")));
+    var deleted = MailLog.DeleteAll(dir);
+    Check("모두 지우기: 기록·정리 표시만", deleted == 4 && File.Exists(Path.Combine(dir, "메모.txt")) && File.Exists(Path.Combine(dir, "README.txt")));
+    Check("설정: 기록 기본 꺼짐·14일·도메인만", new AppSettings() is { MailLogEnabled: false, MailLogKeepDays: 14, MailLogAddrDomainOnly: true });
+    Check("설정: 기본 폴더", new AppSettings().MailLogPath.EndsWith(Path.Combine("ClaudeAI", "200. 메일어플", "메일기록")));
+    var parsed = MailList.ParseRow("", new List<string> { "☆", "김OO<kim@molit.go.kr>", "회의 안내", "2026/12/14 09:35", "45KB" }, true);
+    Check("목록: 크기 칸 읽기", parsed?.Size == "45KB" && parsed.Subject == "회의 안내", parsed?.ToString() ?? "null");
+    try { Directory.Delete(dir, true); } catch { }
+}
+
+// 12. Gmail 알림 (v0.6.3)
+{
+    var g1 = new MailRow("김OO <kim@molit.go.kr|대한민국>", "[의견조회] 시행규칙 개정안 검토 요청", "09:35", true, "45KB");
+    var g2 = new MailRow("정보보안팀<sec@kotsa.or.kr>", "보안 점검 결과 안내", "09:20", false, "12KB");
+    var pend = GmailAlert.AddPending(new List<GmailItem>(), new[] { g1, g2, g1 });
+    Check("Gmail: 대기 목록 중복 제외", pend.Count == 2);
+    var (gs, gb) = GmailAlert.Build(pend, 2, 11, new DateTime(2026, 12, 15, 9, 37, 0));
+    Check("Gmail: 제목 고정 접두어", gs == "[WMN-ALERT] 새 업무메일 2통 · 12/15 09:37", gs);
+    Check("Gmail: 사람용 줄", gb.Contains("• 09:35  김OO (@molit.go.kr) — [의견조회] 시행규칙 개정안 검토 요청") && gb.Contains("(받은메일함 안읽음 11통)"), gb);
+    Check("Gmail: 주소 앞부분 없음", !gb.Contains("kim@") && !gb.Contains("sec@"), gb);
+    var wl = gb.Split('\n').Where(l => l.StartsWith("WMN1 ")).ToList();
+    Check("Gmail: 기계용 줄 2개", wl.Count == 2);
+    using (var jd = System.Text.Json.JsonDocument.Parse(wl[0][5..]))
+        Check("Gmail: 기계용 JSON 값", jd.RootElement.GetProperty("dom").GetString() == "@molit.go.kr" && jd.RootElement.GetProperty("subject").GetString() == "[의견조회] 시행규칙 개정안 검토 요청" &&
+            jd.RootElement.GetProperty("id").GetString() == MailLog.IdOf(g1));
+    var (_, gb1) = GmailAlert.Build(pend, 1, 11, DateTime.Now);
+    Check("Gmail: '보낸 사람만'이면 제목 없음", !gb1.Contains("의견조회") && !gb1.Contains("보안 점검") && gb1.Contains("\"subject\":null"), gb1);
+    var many = Enumerable.Range(0, 13).Select(i => new MailRow($"사람{i}", $"제목{i}", $"09:{i:00}", true)).ToList();
+    var (ms, mb) = GmailAlert.Build(GmailAlert.AddPending(new(), many), 2, -1, DateTime.Now);
+    Check("Gmail: 10통까지 적고 외 N통", ms.Contains("13통") && mb.Contains("외 3통") && mb.Split('\n').Count(l => l.StartsWith("WMN1 ")) == 10 && !mb.Contains("안읽음"), mb);
+    var lots = Enumerable.Range(0, 70).Select(i => new MailRow($"p{i}", $"s{i}", $"{i / 60:00}:{i % 60:00}", true));
+    Check("Gmail: 대기 최대 50", GmailAlert.AddPending(new(), lots).Count == 50);
+    Check("Gmail: 평일 7~20시 안", GmailAlert.InWindow(new DateTime(2026, 12, 15, 9, 0, 0), 7, 20, true));
+    Check("Gmail: 20시는 밖", !GmailAlert.InWindow(new DateTime(2026, 12, 15, 20, 0, 0), 7, 20, true));
+    Check("Gmail: 토요일 밖", !GmailAlert.InWindow(new DateTime(2026, 12, 19, 10, 0, 0), 7, 20, true));
+    Check("Gmail: 평일만 끄면 토요일 안", GmailAlert.InWindow(new DateTime(2026, 12, 19, 10, 0, 0), 7, 20, false));
+    Check("Gmail: 주소 검사", GmailAlert.LooksLikeGmail("me@gmail.com") && !GmailAlert.LooksLikeGmail("me@kotsa.or.kr") && !GmailAlert.LooksLikeGmail("a b@gmail.com"));
+    Check("Gmail: 잘못된 주소는 보내지 않음", GmailAlert.SendAsync("me@kotsa.or.kr", "x", "s", "b").Result.Contains("Gmail 주소"));
+    Check("설정: Gmail 기본 꺼짐·제목 포함·7~20·평일·60", new AppSettings() is { GmailAlertEnabled: false, GmailDetail: 2, GmailStartHour: 7, GmailEndHour: 20, GmailWeekdaysOnly: true, GmailDailyMax: 60 });
+    var gsSet = new AppSettings { GmailPending = pend };
+    var round = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(gsSet))!;
+    Check("설정: 대기 목록 저장·복원", round.GmailPending.Count == 2 && round.GmailPending[0].Subject == pend[0].Subject);
+    // 실제 목록 구조(크기 'K'·'오늘' 날짜)
+    var pr = MailList.ParseRow("", new List<string> { "홍길동", "고시 개정(안)", "삭제", "오늘 09:12", "12K" }, false);
+    Check("목록: '오늘 09:12'·'12K'", pr is { Sender: "홍길동", Subject: "고시 개정(안)", Date: "오늘 09:12", Size: "12K" }, pr?.ToString() ?? "null");
+}
+
+// 13. 자동 복구·끊김 기록 (v0.6.4)
+{
+    Check("복구: 정상이면 없음", Recovery.Decide(0, false, false) == Recovery.Step.None);
+    Check("복구: 1·2번째는 프레임 다시 불러오기", Recovery.Decide(1, false, false) == Recovery.Step.ReloadFrame && Recovery.Decide(2, false, false) == Recovery.Step.ReloadFrame);
+    Check("복구: 3번째는 첫 화면 재접속", Recovery.Decide(3, false, false) == Recovery.Step.ReconnectHome);
+    Check("복구: 4·5번째 프레임, 6번째 재접속", Recovery.Decide(4, false, false) == Recovery.Step.ReloadFrame && Recovery.Decide(6, false, false) == Recovery.Step.ReconnectHome);
+    Check("복구: 수동은 재접속 안 함", Recovery.Decide(3, true, false) == Recovery.Step.ReloadFrame);
+    Check("복구: 첫 화면 연결 오류는 기존 재접속에 맡김", Recovery.Decide(3, false, true) == Recovery.Step.None);
+    Check("복구: 프레임 다시 불러온 뒤 1분 만에 확인", Recovery.NextCheckDelay(Recovery.Step.ReloadFrame, 5) == TimeSpan.FromMinutes(1) &&
+        Recovery.NextCheckDelay(Recovery.Step.ReconnectHome, 5) == TimeSpan.FromMinutes(5));
+    var lf = Path.Combine(Path.GetTempPath(), "wn-dlog-" + Guid.NewGuid().ToString("N") + ".txt");
+    for (int i = 0; i < DisconnectLog.MaxLines + 20; i++) DisconnectLog.AddTo(lf, $"줄 {i}\n줄바꿈", new DateTime(2026, 12, 15, 13, 8, 0));
+    var dl = File.ReadAllLines(lf);
+    Check("끊김 기록: 최근 500줄만·한 줄로", dl.Length == DisconnectLog.MaxLines && dl[^1] == $"2026-12-15 13:08:00  줄 {DisconnectLog.MaxLines + 19} 줄바꿈" && dl[0].EndsWith("줄 20 줄바꿈"), dl[^1]);
+    File.Delete(lf);
+    var fr = MailAnalyzer.BuildForceReloadFrameJs("0");
+    Check("복구 스크립트: 최상위를 건드리지 않음", !fr.Contains("top.location") && !fr.Contains("window.location.reload"));
+}
+
+// 14. 로그인 정보 저장·자동 채움 (v0.6.5)
+{
+    Check("로그인: 꺼낸 값 읽기", LoginAssist.ParseTaken(System.Text.Json.JsonSerializer.Serialize("{\"id\":\" hong \",\"pw\":\"p@ss\\\"w\",\"sig\":\"/login|id|pw\"}")) == new LoginAssist.Login("hong", "p@ss\"w"));
+    Check("로그인: 빈 값·null은 저장 안 함", LoginAssist.ParseTaken("null") is null &&
+        LoginAssist.ParseTaken(System.Text.Json.JsonSerializer.Serialize("{\"id\":\"hong\",\"pw\":\"\"}")) is null &&
+        LoginAssist.ParseTaken(System.Text.Json.JsonSerializer.Serialize("{\"id\":\"  \",\"pw\":\"x\"}")) is null);
+    Check("로그인: 너무 긴 값 거부", LoginAssist.ParseTaken(System.Text.Json.JsonSerializer.Serialize("{\"id\":\"a\",\"pw\":\"" + new string('x', 201) + "\"}")) is null);
+    Func<string, string> prot = x => "ENC:" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(x));
+    Func<string, string> unprot = x => x.StartsWith("ENC:") ? System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(x[4..])) : "";
+    var ls = new AppSettings();
+    Check("로그인: 기본값 꺼짐(팀 배포본)·저장값 없음", !ls.SaveLogin && LoginAssist.Load(ls, unprot) is null);
+    Check("로그인: 처음 저장", LoginAssist.Store(ls, new("sweom", "pw1"), prot, unprot) && ls.LoginIdHint == "sw***" && !ls.LoginProtected.Contains("pw1"));
+    Check("로그인: 같은 값은 다시 저장 안 함", !LoginAssist.Store(ls, new("sweom", "pw1"), prot, unprot));
+    Check("로그인: 비밀번호 바뀌면 새로 저장", LoginAssist.Store(ls, new("sweom", "pw2"), prot, unprot) && LoginAssist.Load(ls, unprot)!.Pw == "pw2");
+    Check("로그인: 다른 PC(풀 수 없음)면 없음", LoginAssist.Load(ls, _ => "") is null);
+    var lr = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(ls))!;
+    Check("로그인: 설정 파일 저장·복원", LoginAssist.Load(lr, unprot) == new LoginAssist.Login("sweom", "pw2"));
+    var old = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"IntervalMin\":5}")!;
+    Check("로그인: 저장해 둔 켜짐은 유지", System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"SaveLogin\":true}")!.SaveLogin && !old.SaveLogin);
+    LoginAssist.Clear(ls);
+    Check("로그인: 지우기", ls.LoginProtected == "" && ls.LoginIdHint == "" && LoginAssist.Load(ls, unprot) is null);
+    var fj = LoginAssist.BuildFillJs("a'b", "x\"</script>\n");
+    Check("로그인: 채우기 스크립트 값 이스케이프", fj.Contains("\"a\\u0027b\"") && !fj.Contains("</script>"));
+    Check("로그인: 버튼을 누르지 않음", !fj.Contains(".click(") && !fj.Contains(".submit(") && !LoginAssist.WatchJs.Contains(".click(") && !LoginAssist.WatchJs.Contains(".submit("));
+}
+
+// 15. 다른 메일함 목록 읽기 (v0.6.6)
+{
+    PageSnapshot Pg(string text) => P("웹메일", text);
+    Check("메일함 머리글: '업체 2 / 120통'", MailAnalyzer.FolderListShown(Pg("메일함\n업체 2 / 120통| 안 읽음"), "업체") == true);
+    Check("메일함 머리글: 번호 붙은 이름 '3 업체'", MailAnalyzer.FolderListShown(Pg("업체 2/120통"), "3 업체") == true);
+    Check("메일함 머리글: 받은메일함이면 false", MailAnalyzer.FolderListShown(Pg("받은메일함 1/1081통"), "업체") == false);
+    Check("메일함 머리글: 머리글 없으면 null", MailAnalyzer.FolderListShown(Pg("목록"), "업체") is null);
+    var fr = new List<MailRow> { new("홍길동", "견적 회신", "12/16 09:00", true), new("김철수", "지난 메일", "12/15 10:00", false), new("이영희", "검토 요청", "12/16 08:00", true) };
+    var fn = MailList.FindNewInFolder(fr, new HashSet<string>(), 1);
+    Check("메일함 새 메일: 처음이면 안읽음 위에서 늘어난 수만", fn.Count == 1 && fn[0].Sender == "홍길동");
+    var fn2 = MailList.FindNewInFolder(fr, new HashSet<string> { fr[0].Key, fr[1].Key }, 1);
+    Check("메일함 새 메일: 본 기록이 있으면 처음 보는 줄", fn2.Count == 1 && fn2[0].Sender == "이영희");
+    Check("메일함 새 메일: 늘지 않았으면 없음", MailList.FindNewInFolder(fr, new HashSet<string>(), 0).Count == 0);
+    var oj = MailList.BuildOpenFolderJs("업체");
+    Check("메일함 열기 스크립트: 최상위 이동 없음·이름 전달", !oj.Contains("top.location") && !oj.Contains("location.href =") && oj.EndsWith("})(" + System.Text.Json.JsonSerializer.Serialize(new[] { "업체" }) + ")"));
+    var tg = Telegram.NewMailMessage(new[] { "업체" }, new[] { "업체 +1" }, 7, new List<MailRow> { new("홍길동<h@x.com>", "[업체] 견적 회신", "", true) }, 2);
+    Check("텔레그램: 다른 메일함 메일도 보낸 사람·제목", tg.Contains("홍길동") && tg.Contains("[업체] 견적 회신") && tg.Contains("업체 +1"), tg);
+    var fw = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"Folders\":[{\"Name\":\"업체\",\"LastCount\":3}]}")!;
+    Check("설정: 예전 메일함 설정도 읽힘(본 기록 빈 목록)", fw.Folders[0].SeenKeys.Count == 0 && fw.Folders[0].LastCount == 3);
+}
+
+// 20. 팀 배포 업데이트 (v0.7.0)
+{
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var q = key.ExportParameters(false).Q;
+    string kx = Convert.ToHexString(q.X!).ToLowerInvariant(), ky = Convert.ToHexString(q.Y!).ToLowerInvariant();
+    var exe = System.Text.Encoding.UTF8.GetBytes("pretend exe bytes");
+    var sha = Convert.ToHexString(SHA256.HashData(exe)).ToLowerInvariant();
+    var mj = System.Text.Encoding.UTF8.GetBytes($"{{\"v\":1,\"version\":\"0.7.1\",\"file\":\"WebmailNotifier-0.7.1.exe\",\"sha256\":\"{sha}\",\"size\":{exe.Length},\"notes\":\"고침\",\"date\":\"2026-12-19\"}}");
+    var sig = Convert.ToBase64String(key.SignData(mj, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    Check("업데이트: 서명 맞음", Updater.VerifySignature(mj, sig, kx, ky));
+    var badM = (byte[])mj.Clone(); badM[^3] ^= 1;
+    Check("업데이트: 내용 바뀌면 서명 거부", !Updater.VerifySignature(badM, sig, kx, ky));
+    Check("업데이트: 다른 열쇠(내장 공개키)로는 거부", !Updater.VerifySignature(mj, sig));
+    Check("업데이트: 빈·깨진 서명 거부", !Updater.VerifySignature(mj, "", kx, ky) && !Updater.VerifySignature(mj, "@@", kx, ky) && !Updater.VerifySignature(mj, Convert.ToBase64String(new byte[10]), kx, ky));
+    var man = Updater.ParseManifest(mj);
+    Check("업데이트: 배포 정보 읽기", man is { Version: "0.7.1", File: "WebmailNotifier-0.7.1.exe", Notes: "고침" } && man.Size == exe.Length, man?.ToString() ?? "null");
+    Check("업데이트: 파일 크기·해시 확인", man is not null && Updater.CheckFile(exe, man) && !Updater.CheckFile(System.Text.Encoding.UTF8.GetBytes("other"), man));
+    Check("업데이트: 위험한 파일 이름 거부", Updater.ParseManifest(System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(mj).Replace("WebmailNotifier-0.7.1.exe", "..\\\\evil.exe"))) is null);
+    Check("업데이트: 버전 비교", Updater.IsNewer("0.7.1", "0.7.0") && Updater.IsNewer("0.10.0", "0.9.9") && !Updater.IsNewer("0.7.0", "0.7.0") && !Updater.IsNewer("0.6.9", "0.7.0") && !Updater.IsNewer("x", "0.7.0") && !Updater.IsNewer("0.7.0.0", "0.7.0"));
+    Check("업데이트: 공개 빌드(시험)에는 열쇠 없음", Updater.Token is null);
+    Check("업데이트: 내장 공개키 형식", Updater.PublicKeyX.Length == 64 && Updater.PublicKeyY.Length == 64);
+    Check("설정: 배포본에 기관 주소 없음", AppSettings.DefaultHomeUrl == "" && new AppSettings().HomeUrl == "");
+}
+
+
+// 16. v0.6.8 세션 끊김 주기
+{
+    var t0 = new DateTime(2026, 12, 18, 9, 0, 0);
+    SessionEnd E(int day, double alive, string kind = SessionStats.Server, double idle = 0) =>
+        new() { At = t0.AddDays(day).AddMinutes(alive + 3), Kind = kind, LoginAt = t0.AddDays(day), AliveMin = alive, DetectMin = alive + 3, IdleMin = idle };
+    var few = new List<SessionEnd> { E(-2, 180), E(-1, 185) };
+    var a0 = SessionStats.Analyze(few, t0);
+    Check("세션: 2번이면 주기 계산 안 함", !a0.Regular && a0.WarnAtMin is null && a0.Summary.Contains("2번"), a0.Summary);
+    var reg = new List<SessionEnd> { E(-4, 180), E(-3, 190), E(-2, 185), E(-1, 182, SessionStats.Stuck) , E(0, 178) };
+    var a1 = SessionStats.Analyze(reg, t0.AddHours(12));
+    Check("세션: 일정(178~190분) → 일정함", a1.Regular && a1.ServerCount == 4 && a1.StuckCount == 1, a1.Summary);
+    Check("세션: 미리 알림은 가장 이른 값 10분 전", a1.WarnAtMin == 168, a1.WarnAtMin?.ToString());
+    Check("세션: 요약 글자", a1.Summary.Contains("3시간") && a1.Summary.Contains("화면이 멈춰"), a1.Summary);
+    var login = t0.AddDays(1);
+    Check("세션: 167분째엔 알림 안 함", !SessionStats.ShouldWarn(a1, login, null, login.AddMinutes(167)));
+    Check("세션: 168분째 알림", SessionStats.ShouldWarn(a1, login, null, login.AddMinutes(168)));
+    Check("세션: 같은 로그인엔 한 번만", !SessionStats.ShouldWarn(a1, login, login, login.AddMinutes(170)));
+    Check("세션: 예상보다 한참 지나면 알림 안 함", !SessionStats.ShouldWarn(a1, login, null, login.AddMinutes(200)));
+    Check("세션: 새로 고침 창(175~179분)", SessionStats.InRefreshWindow(a1, login, login.AddMinutes(176)) && !SessionStats.InRefreshWindow(a1, login, login.AddMinutes(170)));
+    var irr = new List<SessionEnd> { E(-4, 30, idle: 25), E(-3, 200), E(-2, 95), E(-1, 400) };
+    var a2 = SessionStats.Analyze(irr, t0);
+    Check("세션: 들쭉날쭉 → 미리 알림 없음", !a2.Regular && a2.WarnAtMin is null && a2.IdleDrops == 1 && a2.Summary.Contains("들쭉날쭉"), a2.Summary);
+    var old = new List<SessionEnd> { E(-60, 180), E(-59, 180), E(-58, 180) };
+    Check("세션: 30일 지난 기록은 안 셈", SessionStats.Analyze(old, t0).ServerCount == 0);
+    var many = new List<SessionEnd>();
+    for (int i = 0; i < 50; i++) many = SessionStats.Add(many, E(-i % 20, 100));
+    Check("세션: 기록은 40개까지", many.Count == SessionStats.MaxHistory);
+    Check("세션: 시간 글자", SessionStats.Hm(185) == "3시간 5분" && SessionStats.Hm(45) == "45분");
+    var js = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"AppVersion\":\"0.6.7\"}")!;
+    Check("설정: 예전 설정에 새 값 기본(켜짐)", js.BioLoginAlerts && js.SessionWarnEnabled && js.ImportantEnabled && js.ImportantPopup && js.SessionHistory.Count == 0 && js.ImportantKeywords.Contains("국회"));
+}
+
+// 17. v0.6.8 생체인증 진행
+{
+    var b = new BioWatch { TimeoutSec = 180 };
+    var t = new DateTime(2026, 12, 19, 9, 0, 0);
+    BioWatch.Snap S(bool form, bool bio, string wait = "", string fail = "", bool mail = false) => new(form, bio, wait, fail, mail);
+    Check("생체: 로그인 화면 + 생체 → 준비", b.Step(S(true, true), t) == BioWatch.Event.None && b.Current == BioWatch.State.Ready);
+    Check("생체: 대기 안내 → 대기 시작 알림", b.Step(S(true, true, "휴대폰에서 인증을 진행해 주세요"), t.AddSeconds(3)) == BioWatch.Event.WaitStarted);
+    Check("생체: 대기 중엔 조용", b.Step(S(true, true, "휴대폰에서 인증을 진행해 주세요"), t.AddSeconds(60)) == BioWatch.Event.None);
+    Check("생체: 180초 → 시간 초과", b.Step(S(true, true, "휴대폰에서 인증을 진행해 주세요"), t.AddSeconds(184)) == BioWatch.Event.TimedOut);
+    Check("생체: 시간 초과 한 번만", b.Step(S(true, true, "휴대폰에서 인증을 진행해 주세요"), t.AddSeconds(200)) == BioWatch.Event.None);
+    Check("생체: 그 뒤 메일함 → 성공", b.Step(S(false, false, mail: true), t.AddSeconds(230)) == BioWatch.Event.Succeeded && !b.Active);
+
+    var c = new BioWatch();
+    c.Step(S(true, true), t);
+    Check("생체: 로그인 칸이 사라지면 대기 시작", c.Step(S(false, false), t.AddSeconds(2)) == BioWatch.Event.WaitStarted);
+    Check("생체: 실패 안내 → 실패", c.Step(S(true, true, fail: "인증 시간이 초과되었습니다"), t.AddSeconds(40)) == BioWatch.Event.Failed);
+    Check("생체: 같은 실패 글자는 다시 안 알림", c.Step(S(true, true, fail: "인증 시간이 초과되었습니다"), t.AddSeconds(45)) == BioWatch.Event.None);
+    Check("생체: 다시 로그인 누름 → 새 대기", c.Step(S(false, false), t.AddSeconds(50)) == BioWatch.Event.WaitStarted);
+    Check("생체: 성공", c.Step(S(false, false, mail: true), t.AddSeconds(60)) == BioWatch.Event.Succeeded);
+
+    var d = new BioWatch();
+    d.Step(S(true, true), t);
+    d.Step(S(false, false), t.AddSeconds(2));
+    Check("생체: 안내 없이 로그인 화면 복귀(5초 뒤) → 실패", d.Step(S(true, true), t.AddSeconds(9)) == BioWatch.Event.Failed);
+    var e2 = new BioWatch();
+    e2.Step(S(true, true), t);
+    Check("생체: OTP로 바꾸면 지켜보기 멈춤", e2.Step(S(true, false), t.AddSeconds(3)) == BioWatch.Event.None && e2.Current == BioWatch.State.Idle && !e2.Active);
+    var f2 = new BioWatch();
+    Check("생체: OTP 로그인 화면은 아무것도 안 함", f2.Step(S(true, false), t) == BioWatch.Event.None && f2.Current == BioWatch.State.Idle);
+    Check("생체: 바로 메일함(이미 로그인) → 알림 없음", f2.Step(S(false, false, mail: true), t.AddSeconds(2)) == BioWatch.Event.None);
+    var st = LoginAssist.ParseState(System.Text.Json.JsonSerializer.Serialize("{\"form\":true,\"bio\":\"checked\",\"otp\":\"hidden\",\"radios\":[\"◉모바일생체인증\",\"○OTP\"],\"wait\":\"\",\"fail\":\"\",\"webmail\":false}"));
+    Check("로그인 상태 읽기", st is { Form: true, Bio: "checked", Otp: "hidden", Webmail: false } && st.Radios.Count == 2, st?.ToString());
+    Check("로그인 상태 읽기: 이상한 값 → null", LoginAssist.ParseState("null") is null && LoginAssist.ParseState("\"{oops\"") is null);
+    Check("로그인 상태 스크립트: 누르거나 바꾸지 않음", !LoginAssist.LoginStateJs.Contains(".click(") && !LoginAssist.LoginStateJs.Contains(".value =") && !LoginAssist.LoginStateJs.Contains("submit("));
+}
+
+// 18. v0.6.8 PC 알림·중요 메일
+{
+    var kws = MailAlert.ParseKeywords(MailAlert.DefaultKeywords + ", 긴급 ,; ");
+    Check("중요 낱말 읽기", kws.Contains("국회") && kws.Contains("molit.go.kr") && kws.Count(k => k == "긴급") == 1, string.Join("|", kws));
+    var im1 = new MailRow("김의원실<abc@assembly.go.kr>", "자료 요청", "09:10", true);
+    var im2 = new MailRow("홍길동<h@x.com>", "점심 메뉴", "09:11", true);
+    var im3 = new MailRow("박주무관<p@molit.go.kr>", "회의 안내", "09:12", true);
+    var im4 = new MailRow("이영희<l@x.com>", "[긴 급] 오늘 회신", "09:13", true);
+    Check("중요: 주소 도메인", MailAlert.Classify(im1, "받은메일함", kws, true).Hit is "의원실" or "assembly.go.kr");
+    Check("중요: 아님", MailAlert.Classify(im2, "받은메일함", kws, true).Hit is null);
+    Check("중요: 국토부 주소", MailAlert.Classify(im3, "받은메일함", kws, true).Hit == "molit.go.kr");
+    Check("중요: 띄어쓰기 무시(긴 급)", MailAlert.Classify(im4, "받은메일함", kws, true).Hit == "긴급");
+    Check("중요: 메일함 이름('1 국토부')", MailAlert.FolderHit("1 국토부", kws, true) == "국토부" && MailAlert.FolderHit("3 업체", kws, true) is null);
+    Check("중요: 꺼짐이면 없음", MailAlert.Classify(im1, "받은메일함", kws, false).Hit is null);
+    var items = new List<MailAlert.Item> { MailAlert.Classify(im2, "받은메일함", kws, true), MailAlert.Classify(im1, "받은메일함", kws, true), MailAlert.Classify(im3, "1 국토부", kws, true) };
+    var (title, text, imp) = MailAlert.BuildPc(items, new[] { "받은메일함 +2", "1 국토부 +1" }, new[] { "1 국토부" }, new[] { "국토부" }, 12, true, 3);
+    Check("PC 알림: 중요 제목", imp && title.StartsWith("⚠ 중요 메일") && title.Contains("새 메일 3통") && title.Length <= 63, title);
+    var lines = text.Split('\n');
+    Check("PC 알림: 중요 메일이 위로·★·메일함 표시", lines[0].StartsWith("★ 김의원실") && lines[0].EndsWith("[받은메일함]") && lines[1].Contains("[국토부]") && lines[2].StartsWith("· 홍길동"), text);
+    Check("PC 알림: 끝에 메일함별 수·안읽음", text.Contains("받은메일함 +2, 1 국토부 +1") && text.Contains("안읽음 12통") && text.Length <= 251, text);
+    var (it2, x2, i2) = MailAlert.BuildPc(new List<MailAlert.Item> { MailAlert.Classify(im2, "3 업체", kws, true) }, new[] { "3 업체 +1" }, new[] { "3 업체" }, Array.Empty<string>(), 5, true, 1);
+    Check("PC 알림: 보통 메일은 [메일함] 새 메일", !i2 && it2 == "[업체] 새 메일 1통" && x2.Contains("홍길동 — 점심 메뉴 [업체]"), it2 + " / " + x2);
+    var (it3, x3, i3) = MailAlert.BuildPc(new List<MailAlert.Item>(), new[] { "1 국토부 +1" }, new[] { "1 국토부" }, new[] { "국토부" }, 5, true, 1);
+    Check("PC 알림: 줄을 못 읽어도 국토부 메일함이면 중요", i3 && it3.Contains("국토부") && x3.Contains("1 국토부 +1"), it3 + " / " + x3);
+    var (_, x4, _) = MailAlert.BuildPc(items, new[] { "받은메일함 +3" }, Array.Empty<string>(), Array.Empty<string>(), 9, false, 3);
+    Check("PC 알림: 보낸 사람·제목 끄면 수만", !x4.Contains("김의원실") && x4.Contains("받은메일함 +3"), x4);
+    var many = Enumerable.Range(0, 9).Select(i => MailAlert.Classify(new MailRow($"사람{i}", new string('가', 80), "", true), "받은메일함", kws, true)).ToList();
+    var (_, x5, _) = MailAlert.BuildPc(many, new[] { "받은메일함 +9" }, Array.Empty<string>(), Array.Empty<string>(), 9, true, 9);
+    Check("PC 알림: 길면 250자에서 자름", x5.Length <= 251, x5.Length.ToString());
+    var ipl = MailAlert.PopupLines(items, new List<(string, string, int)> { ("1 국토부", "국토부", 1), ("9 국회", "국회", 2) }, true);
+    Check("알림창 줄: 중요 메일만 + 줄 못 읽은 중요 메일함", ipl.Count == 3 && ipl[0].StartsWith("김의원실") && ipl[2].Contains("[국회] 새 메일 +2"), string.Join(" / ", ipl));
+    var tg = Telegram.NewMailMessage(new[] { "1 국토부" }, new[] { "1 국토부 +1" }, 7, new List<MailRow> { im3 with { Subject = "[1 국토부] 회의 안내" } }, 0);
+    Check("텔레그램: 기본(메일 수만)은 그대로 제목·이름 없음", !tg.Contains("회의 안내") && !tg.Contains("박주무관") && !tg.Contains("중요"), tg);
+}
+
+// 19. v0.6.8 점검 결과 글자
+{
+    Check("가리기: 이름", DiagReport.MaskName("홍길동<hong@molit.go.kr>") == "홍** <@molit.go.kr>", DiagReport.MaskName("홍길동<hong@molit.go.kr>"));
+    Check("가리기: 제목", DiagReport.MaskSubject("[업체] 견적서 회신 부탁드립니다") == "[업체] 견적○○ (18자)", DiagReport.MaskSubject("[업체] 견적서 회신 부탁드립니다"));
+    var dd = new DiagReport.Data
+    {
+        Version = "0.6.8", At = new DateTime(2026, 12, 19, 10, 0, 0), Status = "안읽은 메일 3통", Kind = CheckStatus.Ok,
+        LooksWebmail = true, CriteriaSet = true, InboxHeader = true, FramePath = "0", FrameUrl = "/main.crd", FrameReload = "함",
+        Rows = new() { new("홍길동<hong@molit.go.kr>", "국회 요구자료 제출 요청", "2026/12/19 09:10", true, "12KB") },
+        Folders = new() { new("3 업체", 2, 1, "목록 4줄 읽음(안읽음 1줄, 머리글 맞음), 새 메일 1통"), new("1 국토부", null, 0, "화면에서 이 메일함을 못 찾음") },
+        Login = new LoginAssist.LoginState(true, "checked", "hidden", new[] { "◉모바일생체인증", "○OTP" }, "", "", false),
+        LoginSaved = true, LoginHint = "sw***", PreferBio = true, BioAlerts = true, Session = "웹메일 서버 로그아웃 기록 1번(30일)",
+        RecentLog = new() { "2026-12-19 09:00:00  세션 끝(서버)" }, Phone = "켜짐(메일 수만)", Gmail = "꺼짐", MailLog = "꺼짐", Important = "켜짐",
+    };
+    var masked = DiagReport.Build(dd, true);
+    Check("점검 글자: 가리면 이름·제목 안 보임", !masked.Contains("홍길동") && !masked.Contains("요구자료") && masked.Contains("홍** <@molit.go.kr>") && masked.Contains("2026/12/19 09:10"), masked);
+    Check("점검 글자: 줄 수·메일함·로그인·세션", masked.Contains("읽은 줄: 1줄") && masked.Contains("3 업체: 지금 2통 (지난번 1통)") && masked.Contains("1 국토부: 지금 화면에서 못 찾음")
+          && masked.Contains("생체인증 버튼 골라져 있음") && masked.Contains("◉모바일생체인증") && masked.Contains("세션 끝(서버)"), masked);
+    var plain = DiagReport.Build(dd, false);
+    Check("점검 글자: 가리기 끄면 보임 + 경고", plain.Contains("홍길동") && plain.Contains("가리기"), plain);
+    var dsnap = new PageSnapshot("https://webmail.kotsa.or.kr/x", "", "세션이 만료되었습니다. 다시 로그인해 주십시오. 문의 admin@kotsa.or.kr", false, false);
+    Check("세션 끝 안내 화면 알아봄", MailAnalyzer.LooksSessionEnded(dsnap));
+    Check("세션 끝 화면 글자: 주소 가림", MailAnalyzer.ScreenSnippet(dsnap).Contains("(주소)") && !MailAnalyzer.ScreenSnippet(dsnap).Contains("admin@"), MailAnalyzer.ScreenSnippet(dsnap));
+    var dup = new PageSnapshot("u", "", "다른 PC에서 로그인하여 접속이 종료되었습니다.", false, false);
+    Check("중복 로그인 안내 알아봄", MailAnalyzer.LooksSessionEnded(dup));
+    var mailScreen = new PageSnapshot("u", "", "받은메일함 3 / 100통\n홍길동 세션 만료 관련 회의", false, false);
+    Check("메일 화면은 세션 끝으로 안 봄·글자 안 남김", !MailAnalyzer.LooksSessionEnded(mailScreen) && MailAnalyzer.ScreenSnippet(mailScreen) == "");
+    Check("연결 오류 화면은 세션 끝 아님", !MailAnalyzer.LooksSessionEnded(new PageSnapshot("u", "", "이 사이트에 연결할 수 없음 ERR_CONNECTION_RESET", false, false)));
+    Check("메일함 잡음: '휴지통 비우기'·'메일함별 사용량 보기'", MailAnalyzer.IsNoiseLine("휴지통 비우기") && MailAnalyzer.IsNoiseLine("메일함별 사용량 보기") && !MailAnalyzer.IsNoiseLine("휴지통"));
+}
+
+
+// 20. v0.6.9 창 크기·위치
+{
+    var wa = new System.Drawing.Rectangle(0, 0, 2560, 1600);
+    var d0 = WindowPlacement.Default(wa);
+    Check("창: 큰 화면이면 1950×1450 가운데", d0.Width == 1950 && d0.Height == 1450 && d0.X == 305 && d0.Y == 75, d0.ToString());
+    var d1 = WindowPlacement.Default(new System.Drawing.Rectangle(0, 0, 1920, 1032));
+    Check("창: 작은 화면이면 95% 안", d1.Width == 1824 && d1.Height == 980 && d1.X >= 0 && d1.Bottom <= 1032, d1.ToString());
+    var works = new List<System.Drawing.Rectangle> { wa, new(2560, 0, 1920, 1040) };
+    Check("창: 저장값 없으면 null", WindowPlacement.Restore(null, works) is null);
+    Check("창: 저장값 그대로", WindowPlacement.Restore(new[] { 100, 50, 1900, 1400 }, works) == new System.Drawing.Rectangle(100, 50, 1900, 1400));
+    Check("창: 둘째 모니터 자리도 그대로", WindowPlacement.Restore(new[] { 2600, 10, 1500, 900 }, works)?.X == 2600);
+    Check("창: 떼어 낸 모니터 자리면 null", WindowPlacement.Restore(new[] { 5000, 0, 1500, 900 }, works) is null);
+    Check("창: 너무 작으면 null", WindowPlacement.Restore(new[] { 0, 0, 300, 200 }, works) is null);
+    var pulled = WindowPlacement.Restore(new[] { 1000, 400, 1900, 1400 }, works);
+    Check("창: 화면 밖으로 삐져나가면 안으로 끌어옴", pulled is { } pr && pr.Right <= 2560 && pr.Bottom <= 1600 && pr.Width == 1900, pulled?.ToString());
+}
 
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략
 Console.WriteLine($"\n결과: {pass} 통과, {fail} 실패");

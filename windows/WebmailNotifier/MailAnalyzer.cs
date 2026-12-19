@@ -144,6 +144,26 @@ public static class MailAnalyzer
         "try{if(u&&w.location.pathname!==u)return false;if(editing(w,0))return 'editing';w.location.reload();return true;}catch(e){return false;}" +
         "})(" + JsonSerializer.Serialize(framePath) + "," + JsonSerializer.Serialize(expectedPathname) + ")";
 
+    /// <summary>
+    /// 복구용(v0.6.4): 멈춘 목록 프레임을 그 프레임의 원래 주소(frame 요소의 src)로 다시 불러온다.
+    /// 프레임이 오류 화면이라 안을 읽을 수 없어도(다른 출처) 바깥 문서에서 frame 요소를 바꾸므로 동작한다.
+    /// 최상위 페이지는 건드리지 않는다(강제 로그아웃 방지). 읽을 수 있는 프레임에 작성 중 편집기가 있으면 하지 않음('editing').
+    /// </summary>
+    public static string BuildForceReloadFrameJs(string framePath) =>
+        "(function(p){" +
+        "if(!p)return 'nopath';var parts=p.split('.'),w=window;" +
+        "for(var i=0;i<parts.length-1;i++){w=w.frames[+parts[i]];if(!w)return 'noframe';}" +
+        "var idx=+parts[parts.length-1],doc;try{doc=w.document;}catch(e){return 'noaccess';}" +
+        "var els=doc.querySelectorAll('frame,iframe'),el=els[idx];if(!el)return 'noframe';" +
+        "function editing(x,d){try{var dd=x.document;if(dd.designMode==='on'||(dd.body&&dd.body.isContentEditable))return true;" +
+        "var t=dd.querySelectorAll('textarea,[contenteditable=\"\"],[contenteditable=true]');" +
+        "for(var k=0;k<t.length;k++){var r=t[k].getBoundingClientRect();if(r.width>120&&r.height>50)return true;}" +
+        "if(d<4)for(var j=0;j<x.frames.length;j++)if(editing(x.frames[j],d+1))return true;}catch(e){}return false;}" +
+        "try{if(el.contentWindow&&editing(el.contentWindow,0))return 'editing';}catch(e){}" +
+        "var src=el.getAttribute('src')||el.src;if(!src)return 'nosrc';" +
+        "try{el.src='about:blank';}catch(e){}el.src=src;return 'ok';" +
+        "})(" + JsonSerializer.Serialize(framePath) + ")";
+
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>
@@ -182,10 +202,51 @@ public static class MailAnalyzer
     public static bool InboxListShown(PageSnapshot page) =>
         Regex.IsMatch(Haystack(page), @"받은\s*(메일|편지)함\s*\d*\s*/\s*[\d,]+\s*통", RegexOptions.None, RegexTimeout);
 
+    private static readonly Regex ListHeader = new(@"(?m)^[^\S\n]*([^\n/]{1,40}?)[^\S\n]*\d*[^\S\n]*/[^\S\n]*[\d,]+[^\S\n]*통", RegexOptions.None, TimeSpan.FromSeconds(2));
+
+    /// <summary>
+    /// 지금 목록 머리글("업체 3 / 120통")이 그 메일함인지. 머리글을 못 찾으면 null.
+    /// 메일함 이름 앞 번호("3 업체")는 떼고 비교한다.
+    /// </summary>
+    public static bool? FolderListShown(PageSnapshot page, string folderName)
+    {
+        static string Norm(string s) => Regex.Replace(Regex.Replace(s, @"\s+", ""), @"^\d{1,2}[.)]?", "");
+        var want = Norm(folderName);
+        if (want.Length == 0) return null;
+        var names = ListHeader.Matches(Haystack(page)).Select(m => Regex.Replace(m.Groups[1].Value, @"\s+", ""))
+            .Where(x => x.Length > 0).ToList();
+        if (names.Count == 0) return null;
+        return names.Any(n => n == want || n.EndsWith(want, StringComparison.Ordinal));
+    }
+
     /// <summary>웹메일의 메일함 화면인지(메일함 영역이 보이거나 받은/보낸 메일함 글자가 있음).</summary>
     public static bool LooksLikeWebmail(PageSnapshot page) =>
         !string.IsNullOrWhiteSpace(page.FolderTree) ||
         Regex.IsMatch(Haystack(page), @"(받은|보낸)\s*(메일|편지)함", RegexOptions.None, RegexTimeout);
+
+    private static readonly Regex SessionEndedRe = new(
+        @"세션.{0,12}(만료|종료|끊)|중복\s*로그인|다른\s*(곳|장소|PC|컴퓨터|브라우저|기기).{0,20}(로그인|접속)|" +
+        @"다시\s*로그인|로그인\s*(이|을|후|하여|해)\s*(필요|이용|주십시오|주세요|하십시오)|접속이\s*(종료|끊)|로그아웃\s*(되었|됐|처리)|" +
+        @"(?i:session\s*(expired|timeout)|login\s*required)",
+        RegexOptions.None, TimeSpan.FromSeconds(2));
+
+    /// <summary>
+    /// 웹메일 화면이 아닌 화면 글자가 '세션이 끝났다'는 안내인지(v0.6.8). 그렇다면 목록 프레임을 다시 불러와도 소용없으므로
+    /// 바로 첫 화면(로그인 화면)으로 돌아가 다시 로그인을 알린다.
+    /// </summary>
+    public static bool LooksSessionEnded(PageSnapshot page) =>
+        !LooksLikeWebmail(page) && SessionEndedRe.IsMatch(Haystack(page));
+
+    /// <summary>
+    /// 웹메일 화면이 아닐 때 화면 글자 앞부분(끊김 기록·점검 창용). 메일 목록 화면이면 메일 내용이 섞일 수 있어 빈 값.
+    /// </summary>
+    public static string ScreenSnippet(PageSnapshot page, int max = 100)
+    {
+        if (LooksLikeWebmail(page)) return "";
+        var t = Regex.Replace(Haystack(page), @"\s+", " ").Trim();
+        t = Regex.Replace(t, @"[\w.+-]+@[\w-]+(\.[\w-]+)+", "(주소)");
+        return t.Length <= max ? t : t[..max] + "…";
+    }
 
     /// <summary>메일함 목록 영역의 텍스트. 화면에서 잘라낸 영역(FolderTree)이 있으면 그것, 없으면 '보낸메일함'이 있는 프레임.</summary>
     public static string FolderScope(PageSnapshot page)
@@ -211,7 +272,8 @@ public static class MailAnalyzer
             @"|메일함\s*(관리|추가)" +
             @"|^(중요|안\s*읽은|읽은|첨부|내게\s*쓴|보낸\s*사람)\s*메일" + // 골라보기
             @"|^새창\s*쓰기$|^기본\s*메일$" +
-            @"|메일\s*쓰기|내게\s*쓰기|^골라\s*보\s*기",
+            @"|메일\s*쓰기|내게\s*쓰기|^골라\s*보\s*기" +
+            @"|\s비우기$|사용량\s*보기",                               // '휴지통 비우기'·'메일함별 사용량 보기'(v0.6.8)
             RegexOptions.IgnoreCase, RegexTimeout);
     }
 
@@ -401,7 +463,7 @@ public static class MailAnalyzer
 
         if (string.IsNullOrWhiteSpace(s.CountRegex))
             return new CheckResult(CheckStatus.NotFound, -1,
-                "알림 기준이 없습니다. 받은편지함 화면에서 [알림 기준 찾기]를 실행하세요.");
+                "알림 기준이 없습니다. 받은메일함 화면에서 [설정] → 고급 → [알림 기준 찾기]를 실행하세요.");
 
         if (s.MissingAsZero)
             return new CheckResult(CheckStatus.Ok, 0, "안읽은 메일 0통 (숫자 표시 없음)");
