@@ -421,7 +421,7 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Func<string, string> prot = x => "ENC:" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(x));
     Func<string, string> unprot = x => x.StartsWith("ENC:") ? System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(x[4..])) : "";
     var ls = new AppSettings();
-    Check("로그인: 기본값 켜짐·저장값 없음", ls.SaveLogin && LoginAssist.Load(ls, unprot) is null);
+    Check("로그인: 기본값 꺼짐(팀 배포본)·저장값 없음", !ls.SaveLogin && LoginAssist.Load(ls, unprot) is null);
     Check("로그인: 처음 저장", LoginAssist.Store(ls, new("sweom", "pw1"), prot, unprot) && ls.LoginIdHint == "sw***" && !ls.LoginProtected.Contains("pw1"));
     Check("로그인: 같은 값은 다시 저장 안 함", !LoginAssist.Store(ls, new("sweom", "pw1"), prot, unprot));
     Check("로그인: 비밀번호 바뀌면 새로 저장", LoginAssist.Store(ls, new("sweom", "pw2"), prot, unprot) && LoginAssist.Load(ls, unprot)!.Pw == "pw2");
@@ -429,7 +429,7 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     var lr = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(ls))!;
     Check("로그인: 설정 파일 저장·복원", LoginAssist.Load(lr, unprot) == new LoginAssist.Login("sweom", "pw2"));
     var old = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"IntervalMin\":5}")!;
-    Check("로그인: 예전 설정 파일이면 켜짐으로", old.SaveLogin);
+    Check("로그인: 저장해 둔 켜짐은 유지", System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"SaveLogin\":true}")!.SaveLogin && !old.SaveLogin);
     LoginAssist.Clear(ls);
     Check("로그인: 지우기", ls.LoginProtected == "" && ls.LoginIdHint == "" && LoginAssist.Load(ls, unprot) is null);
     var fj = LoginAssist.BuildFillJs("a'b", "x\"</script>\n");
@@ -456,6 +456,30 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Check("텔레그램: 다른 메일함 메일도 보낸 사람·제목", tg.Contains("홍길동") && tg.Contains("[업체] 견적 회신") && tg.Contains("업체 +1"), tg);
     var fw = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"Folders\":[{\"Name\":\"업체\",\"LastCount\":3}]}")!;
     Check("설정: 예전 메일함 설정도 읽힘(본 기록 빈 목록)", fw.Folders[0].SeenKeys.Count == 0 && fw.Folders[0].LastCount == 3);
+}
+
+// 16. 팀 배포 업데이트 (v0.7.0)
+{
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var q = key.ExportParameters(false).Q;
+    string kx = Convert.ToHexString(q.X!).ToLowerInvariant(), ky = Convert.ToHexString(q.Y!).ToLowerInvariant();
+    var exe = System.Text.Encoding.UTF8.GetBytes("pretend exe bytes");
+    var sha = Convert.ToHexString(SHA256.HashData(exe)).ToLowerInvariant();
+    var mj = System.Text.Encoding.UTF8.GetBytes($"{{\"v\":1,\"version\":\"0.7.1\",\"file\":\"WebmailNotifier-0.7.1.exe\",\"sha256\":\"{sha}\",\"size\":{exe.Length},\"notes\":\"고침\",\"date\":\"2026-12-19\"}}");
+    var sig = Convert.ToBase64String(key.SignData(mj, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    Check("업데이트: 서명 맞음", Updater.VerifySignature(mj, sig, kx, ky));
+    var badM = (byte[])mj.Clone(); badM[^3] ^= 1;
+    Check("업데이트: 내용 바뀌면 서명 거부", !Updater.VerifySignature(badM, sig, kx, ky));
+    Check("업데이트: 다른 열쇠(내장 공개키)로는 거부", !Updater.VerifySignature(mj, sig));
+    Check("업데이트: 빈·깨진 서명 거부", !Updater.VerifySignature(mj, "", kx, ky) && !Updater.VerifySignature(mj, "@@", kx, ky) && !Updater.VerifySignature(mj, Convert.ToBase64String(new byte[10]), kx, ky));
+    var man = Updater.ParseManifest(mj);
+    Check("업데이트: 배포 정보 읽기", man is { Version: "0.7.1", File: "WebmailNotifier-0.7.1.exe", Notes: "고침" } && man.Size == exe.Length, man?.ToString() ?? "null");
+    Check("업데이트: 파일 크기·해시 확인", man is not null && Updater.CheckFile(exe, man) && !Updater.CheckFile(System.Text.Encoding.UTF8.GetBytes("other"), man));
+    Check("업데이트: 위험한 파일 이름 거부", Updater.ParseManifest(System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(mj).Replace("WebmailNotifier-0.7.1.exe", "..\\\\evil.exe"))) is null);
+    Check("업데이트: 버전 비교", Updater.IsNewer("0.7.1", "0.7.0") && Updater.IsNewer("0.10.0", "0.9.9") && !Updater.IsNewer("0.7.0", "0.7.0") && !Updater.IsNewer("0.6.9", "0.7.0") && !Updater.IsNewer("x", "0.7.0") && !Updater.IsNewer("0.7.0.0", "0.7.0"));
+    Check("업데이트: 공개 빌드(시험)에는 열쇠 없음", Updater.Token is null);
+    Check("업데이트: 내장 공개키 형식", Updater.PublicKeyX.Length == 64 && Updater.PublicKeyY.Length == 64);
+    Check("설정: 배포본에 기관 주소 없음", AppSettings.DefaultHomeUrl == "" && new AppSettings().HomeUrl == "");
 }
 
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략

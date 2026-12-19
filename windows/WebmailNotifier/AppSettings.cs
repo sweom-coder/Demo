@@ -11,7 +11,8 @@ namespace WebmailNotifier;
 public sealed class AppSettings
 {
     // ── 사용자 설정 ──
-    public const string DefaultHomeUrl = "https://webmail.kotsa.or.kr/";
+    /// <summary>v0.7.0부터 배포본에 기관 주소를 넣지 않음. 처음 실행할 때 사용자가 입력.</summary>
+    public const string DefaultHomeUrl = "";
 
     public string HomeUrl { get; set; } = DefaultHomeUrl;
     public string CountRegex { get; set; } = "";
@@ -43,11 +44,16 @@ public sealed class AppSettings
 
     // ── 로그인 정보 저장·자동 채움 (v0.6.5) ──
     /// <summary>로그인에 성공하면 아이디·비밀번호를 이 PC에 암호화해 두고, 다음 로그인 화면에서 칸만 채움(버튼·OTP는 직접).</summary>
-    public bool SaveLogin { get; set; } = true;
+    public bool SaveLogin { get; set; }   // v0.7.0 팀 배포본부터 기본 꺼짐(각자 켬)
     /// <summary>아이디·비밀번호. DPAPI(현재 윈도우 사용자)로 암호화한 값만 저장.</summary>
     public string LoginProtected { get; set; } = "";
     /// <summary>화면 표시용 아이디 앞 두 글자("ab***").</summary>
     public string LoginIdHint { get; set; } = "";
+
+    // ── 업데이트 (v0.7.0) ──
+    public DateTime? LastUpdateCheck { get; set; }
+    /// <summary>새 버전 알림을 이미 띄운 버전(같은 버전은 하루 한 번 확인 때 다시 알리지 않음).</summary>
+    public string UpdateNotifiedVersion { get; set; } = "";
 
     // ── 휴대폰 알림 (텔레그램) ──
     public bool TelegramEnabled { get; set; }

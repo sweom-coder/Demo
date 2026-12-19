@@ -14,6 +14,7 @@
     <Compile Include="../../WebmailNotifier/GmailAlert.cs" />
     <Compile Include="../../WebmailNotifier/DisconnectLog.cs" />
     <Compile Include="../../WebmailNotifier/LoginAssist.cs" />
+    <Compile Include="../../WebmailNotifier/Updater.cs" />
     <Compile Include="../../WebmailNotifier/RootTrust.cs" />
     <EmbeddedResource Include="../../WebmailNotifier/Resources/mozilla-roots.pem" />
   </ItemGroup>

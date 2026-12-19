@@ -62,6 +62,7 @@ public sealed class MainForm : Form
         menu.Items.Add("설정", null, (_, _) => { ShowMain(); OpenSettings(); });
         menu.Items.Add("메일 기록 폴더 열기", null, (_, _) => OpenMailLogFolder());
         menu.Items.Add("끊김 기록 보기", null, (_, _) => ShowDisconnectLog());
+        menu.Items.Add("업데이트 확인", null, (_, _) => _ = CheckUpdateAsync(manual: true));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("종료 (로그아웃)", null, (_, _) => ExitApp());
         _tray.ContextMenuStrip = menu;
@@ -168,10 +169,19 @@ public sealed class MainForm : Form
 
         if (string.IsNullOrWhiteSpace(_s.HomeUrl))
         {
-            _s.HomeUrl = AppSettings.DefaultHomeUrl;
-            _s.Save();
+            // 배포본에는 기관 주소가 없다: 처음 한 번 입력받는다(설정에서 바꿀 수 있음)
+            var url = Dialogs.Prompt(this, "웹메일 주소", "업무 웹메일 주소를 입력하세요.\n예: https://webmail.기관.or.kr/", "https://");
+            if (url is null || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttps && u.Scheme != Uri.UriSchemeHttp))
+            {
+                _status.Text = "웹메일 주소가 없습니다. [설정]에서 웹메일 주소를 넣어 주세요.";
+            }
+            else
+            {
+                _s.HomeUrl = u.ToString();
+                _s.Save();
+            }
         }
-        core.Navigate(_s.HomeUrl);
+        if (!string.IsNullOrWhiteSpace(_s.HomeUrl)) core.Navigate(_s.HomeUrl);
 
         _timer.Start();
         UserIdle.PreventSleep(_s.PreventSleep);
@@ -371,6 +381,8 @@ public sealed class MainForm : Form
     private void OnTimer()
     {
         TryRecover();
+        if (Updater.Token is not null && (_s.LastUpdateCheck is not { } lu || DateTime.Now - lu > TimeSpan.FromHours(20)))
+            _ = CheckUpdateAsync(manual: false);
         if (_checking || _loggingOut) return;
         var now = DateTime.Now;
         if (_s.SessionExpired(now))
@@ -995,10 +1007,12 @@ public sealed class MainForm : Form
 
     private void OpenSettings()
     {
+        var oldHome = _s.HomeUrl;
         using var f = new SettingsForm(_s, () => _ = ManualLogoutAsync());
         if (f.ShowDialog(this) == DialogResult.OK)
         {
             _s.Save();
+            if (_s.HomeUrl != oldHome && !string.IsNullOrWhiteSpace(_s.HomeUrl)) _web.CoreWebView2?.Navigate(_s.HomeUrl);
             UserIdle.PreventSleep(_s.PreventSleep);
             UpdateStatus();
         }
@@ -1058,6 +1072,72 @@ public sealed class MainForm : Form
     }
 
     /// <summary>새 버전 실행 시 요청을 받아 종료(일반 종료와 같이 로그아웃 후 닫음).</summary>
+    // ───────────────────────── 업데이트 (v0.7.0) ─────────────────────────
+
+    private bool _updating;
+
+    /// <summary>
+    /// 팀 배포본의 새 버전을 확인한다. 자동(하루 한 번)일 때는 새 버전이 있으면 알림만, 수동([업데이트 확인])일 때는 받아서 바꿀지 묻는다.
+    /// 서명·해시가 맞을 때만 설치한다. 설정·로그인 정보는 그대로 남는다.
+    /// </summary>
+    private async Task CheckUpdateAsync(bool manual)
+    {
+        if (_updating) return;
+        var token = Updater.Token;
+        if (token is null)
+        {
+            if (manual) MessageBox.Show(this, "이 실행파일은 팀 배포본이 아니어서 업데이트 확인을 쓸 수 없습니다.\n배포 담당자에게 배포본 exe를 받아 주세요.",
+                "업데이트 확인", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        _updating = true;
+        try
+        {
+            _s.LastUpdateCheck = DateTime.Now;
+            _s.Save();
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            var r = await Updater.FetchLatestAsync(token, cts.Token);
+            var m = r.Manifest;
+            if (!Updater.IsNewer(m.Version, AppSettings.CurrentVersion))
+            {
+                if (manual) MessageBox.Show(this, $"최신 버전(v{AppSettings.CurrentVersion})을 쓰고 있습니다.", "업데이트 확인",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!manual)
+            {
+                if (_s.UpdateNotifiedVersion == m.Version) return;
+                _s.UpdateNotifiedVersion = m.Version;
+                _s.Save();
+                Notify("새 버전이 있습니다", $"업무메일 알리미 v{m.Version}. 트레이 아이콘 우클릭 → [업데이트 확인]으로 받으세요.", ToolTipIcon.Info);
+                return;
+            }
+            var notes = m.Notes.Length > 800 ? m.Notes[..800] + "…" : m.Notes;
+            var ask = MessageBox.Show(this,
+                $"새 버전 v{m.Version}이 있습니다 (지금 v{AppSettings.CurrentVersion}).\n\n{notes}\n\n" +
+                "[예]를 누르면 받아서 서명·해시를 확인한 뒤 새 버전으로 다시 시작합니다. 설정·로그인 정보는 그대로입니다.",
+                "업데이트", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (ask != DialogResult.Yes) return;
+            _status.Text = $"v{m.Version} 받는 중…";
+            using var cts2 = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+            var path = await Updater.DownloadExeAsync(r, token, Path.Combine(AppSettings.Dir, "app"), cts2.Token);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path, Visible ? "--restart" : "--tray --restart")
+                { UseShellExecute = false });
+            ExitForUpgrade();
+        }
+        catch (Exception ex)
+        {
+            var msg = ex is InvalidOperationException ? ex.Message : "업데이트 확인 실패: " + ex.Message;
+            DisconnectLog.Add("업데이트: " + msg);
+            if (manual) MessageBox.Show(this, msg, "업데이트 확인", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _updating = false;
+            UpdateStatus();
+        }
+    }
+
     public void ExitForUpgrade()
     {
         _exiting = true;
