@@ -259,8 +259,7 @@ public sealed class SettingsForm : Form
         var findCriteria = new Button { Text = "알림 기준 찾기", AutoSize = true, Enabled = onFindCriteria is not null };
         findCriteria.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); onFindCriteria?.Invoke(); };
         Full(findCriteria);
-        Full(Hint("※ 평소에는 쓸 일이 없습니다. 웹메일 화면이 바뀌어 새 메일 알림이 멈췄을 때만, 받은메일함 화면을 띄운 채 눌러
-" +
+        Full(Hint("※ 평소에는 쓸 일이 없습니다. 웹메일 화면이 바뀌어 새 메일 알림이 멈췄을 때만, 받은메일함 화면을 띄운 채 눌러\n" +
                   "   화면의 숫자 가운데 '안읽은 메일 수'를 직접 고릅니다. (지금 기준은 아래 '상태'의 새로고침 프레임)"));
 
         Full(Section("상태"));
