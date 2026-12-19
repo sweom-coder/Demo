@@ -51,6 +51,11 @@ public sealed class AppSettings
     /// <summary>로그인 화면에서 인증 방식을 '모바일생체인증'으로 골라 둠(v0.6.7, 웹메일 기본값 OTP 대신). 로그인 버튼은 직접.</summary>
     public bool PreferBioLogin { get; set; } = true;
 
+    /// <summary>창 크기·위치(x, y, 너비, 높이, 화면 픽셀). 비면 처음 크기(v0.6.9).</summary>
+    public int[]? WindowBounds { get; set; }
+    /// <summary>창을 최대화해 두었는지.</summary>
+    public bool WindowMaximized { get; set; }
+
     // ── v0.6.8: 생체인증 진행 알림·세션 끊김 주기·중요 메일 강조 ──
     /// <summary>생체인증 로그인 대기·실패·시간 초과를 PC 트레이로 알림.</summary>
     public bool BioLoginAlerts { get; set; } = true;

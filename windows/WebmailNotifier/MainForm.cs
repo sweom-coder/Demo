@@ -56,8 +56,12 @@ public sealed class MainForm : Form
     {
         _startHidden = startHidden;
         Text = $"업무메일 알리미 v{AppSettings.CurrentVersion}";
-        Size = new Size(1280, 900);
-        StartPosition = FormStartPosition.CenterScreen;
+        // v0.6.9: 처음엔 로그인 화면 전체가 여유 있게 보이는 크기(약 1950×1450, 화면의 95% 안), 그 뒤엔 마지막 크기·위치
+        StartPosition = FormStartPosition.Manual;
+        var works = Screen.AllScreens.Select(sc => sc.WorkingArea).ToList();
+        Bounds = WindowPlacement.Restore(_s.WindowBounds, works)
+                 ?? WindowPlacement.Default(Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080));
+        MinimumSize = WindowPlacement.Minimum;
         Icon = Icons.Create(size: 32);
 
         var bar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
@@ -92,6 +96,9 @@ public sealed class MainForm : Form
         _timer.Tick += (_, _) => OnTimer();
         _bioTimer.Tick += async (_, _) => await BioTickAsync();
 
+        ResizeEnd += (_, _) => RememberBounds();
+        Resize += (_, _) => { if (WindowState == FormWindowState.Maximized && !_s.WindowMaximized) RememberBounds(); };
+
         if (_startHidden)
         {
             WindowState = FormWindowState.Minimized;
@@ -102,6 +109,7 @@ public sealed class MainForm : Form
         Load += async (_, _) => await InitAsync();
         Shown += (_, _) =>
         {
+            if (!_startHidden && _s.WindowMaximized) WindowState = FormWindowState.Maximized;
             if (!_startHidden) return;
             HideToTray(silent: true);
             WindowState = FormWindowState.Normal;
@@ -1420,6 +1428,7 @@ public sealed class MainForm : Form
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
+        RememberBounds();
         if (!_exiting && _s.CloseToTray && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
@@ -1462,10 +1471,20 @@ public sealed class MainForm : Form
         }
     }
 
+    /// <summary>창 크기·위치를 기억한다(최소화 중이거나 숨김 중이면 안 함).</summary>
+    private void RememberBounds()
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized || Opacity < 1) return;
+        _s.WindowMaximized = WindowState == FormWindowState.Maximized;
+        var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        _s.WindowBounds = new[] { b.X, b.Y, b.Width, b.Height };
+        try { _s.Save(); } catch { /* 무시 */ }
+    }
+
     public void ShowMain()
     {
         if (!Visible) Show();
-        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        if (WindowState == FormWindowState.Minimized) WindowState = _s.WindowMaximized ? FormWindowState.Maximized : FormWindowState.Normal;
         Activate();
         BringToFront();
     }

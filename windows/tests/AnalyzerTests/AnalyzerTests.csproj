@@ -19,6 +19,7 @@
     <Compile Include="../../WebmailNotifier/BioWatch.cs" />
     <Compile Include="../../WebmailNotifier/MailAlert.cs" />
     <Compile Include="../../WebmailNotifier/DiagReport.cs" />
+    <Compile Include="../../WebmailNotifier/WindowPlacement.cs" />
     <EmbeddedResource Include="../../WebmailNotifier/Resources/mozilla-roots.pem" />
   </ItemGroup>
 </Project>

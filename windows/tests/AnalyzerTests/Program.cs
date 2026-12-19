@@ -595,6 +595,24 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Check("메일함 잡음: '휴지통 비우기'·'메일함별 사용량 보기'", MailAnalyzer.IsNoiseLine("휴지통 비우기") && MailAnalyzer.IsNoiseLine("메일함별 사용량 보기") && !MailAnalyzer.IsNoiseLine("휴지통"));
 }
 
+
+// 20. v0.6.9 창 크기·위치
+{
+    var wa = new System.Drawing.Rectangle(0, 0, 2560, 1600);
+    var d0 = WindowPlacement.Default(wa);
+    Check("창: 큰 화면이면 1950×1450 가운데", d0.Width == 1950 && d0.Height == 1450 && d0.X == 305 && d0.Y == 75, d0.ToString());
+    var d1 = WindowPlacement.Default(new System.Drawing.Rectangle(0, 0, 1920, 1032));
+    Check("창: 작은 화면이면 95% 안", d1.Width == 1824 && d1.Height == 980 && d1.X >= 0 && d1.Bottom <= 1032, d1.ToString());
+    var works = new List<System.Drawing.Rectangle> { wa, new(2560, 0, 1920, 1040) };
+    Check("창: 저장값 없으면 null", WindowPlacement.Restore(null, works) is null);
+    Check("창: 저장값 그대로", WindowPlacement.Restore(new[] { 100, 50, 1900, 1400 }, works) == new System.Drawing.Rectangle(100, 50, 1900, 1400));
+    Check("창: 둘째 모니터 자리도 그대로", WindowPlacement.Restore(new[] { 2600, 10, 1500, 900 }, works)?.X == 2600);
+    Check("창: 떼어 낸 모니터 자리면 null", WindowPlacement.Restore(new[] { 5000, 0, 1500, 900 }, works) is null);
+    Check("창: 너무 작으면 null", WindowPlacement.Restore(new[] { 0, 0, 300, 200 }, works) is null);
+    var pulled = WindowPlacement.Restore(new[] { 1000, 400, 1900, 1400 }, works);
+    Check("창: 화면 밖으로 삐져나가면 안으로 끌어옴", pulled is { } pr && pr.Right <= 2560 && pr.Bottom <= 1600 && pr.Width == 1900, pulled?.ToString());
+}
+
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략
 Console.WriteLine($"\n결과: {pass} 통과, {fail} 실패");
 return fail == 0 ? 0 : 1;
