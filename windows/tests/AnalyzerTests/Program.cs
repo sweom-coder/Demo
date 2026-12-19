@@ -637,6 +637,18 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Check("창: 화면 밖으로 삐져나가면 안으로 끌어옴", pulled is { } pr && pr.Right <= 2560 && pr.Bottom <= 1600 && pr.Width == 1900, pulled?.ToString());
 }
 
+// 21. v0.7.3 처음 메일함 기본 체크
+{
+    var names = new[] { "나에게 보낸 메일", "받은메일함", "보낸메일함", "임시(예약)보관함", "청구서함", "스팸메일함", "휴지통", "휴지통 비우기", "1 국토부", "3 업체" };
+    var defPick = AppSettings.DefaultFolderPick(names);
+    Check("메일함 기본: 스팸·휴지통·보낸·임시 제외", !defPick.Contains("스팸메일함") && !defPick.Contains("휴지통") && !defPick.Contains("휴지통 비우기") && !defPick.Contains("보낸메일함") && !defPick.Contains("임시(예약)보관함"), string.Join("|", defPick));
+    Check("메일함 기본: 나머지는 체크", defPick.Contains("받은메일함") && defPick.Contains("1 국토부") && defPick.Contains("3 업체") && defPick.Contains("나에게 보낸 메일") && defPick.Contains("청구서함"));
+    Check("메일함: 새 설정은 처음 상태", new AppSettings().FoldersNeverPicked);
+    var oldS = new AppSettings { Folders = new() { new FolderWatch { Name = "스팸메일함" }, new FolderWatch { Name = "3 업체" } } };
+    Check("메일함: 예전에 고른 선택은 그대로(처음 아님)", !oldS.FoldersNeverPicked);
+    Check("메일함: 한 번 저장하면 처음 아님", !new AppSettings { FoldersPicked = true }.FoldersNeverPicked);
+}
+
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략
 Console.WriteLine($"\n결과: {pass} 통과, {fail} 실패");
 return fail == 0 ? 0 : 1;

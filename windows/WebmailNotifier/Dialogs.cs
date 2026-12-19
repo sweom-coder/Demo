@@ -77,7 +77,7 @@ public static class Dialogs
     {
         using var f = new Form
         {
-            Text = "알림 받을 메일함 선택",
+            Text = "메일함 고르기",
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
             MinimizeBox = false,
@@ -90,19 +90,23 @@ public static class Dialogs
         {
             AutoSize = true,
             Text = "웹메일 왼쪽 메일함 목록입니다. 새 메일이 오면 알림을 받을 메일함을 체크하세요.\n" +
-                   "(괄호 안은 지금 안읽은 메일 수. 체크한 메일함의 숫자가 늘면 PC·휴대폰으로 알립니다)",
+                   "(괄호 안은 지금 안읽은 메일 수. 체크한 메일함의 숫자가 늘면 PC·휴대폰으로 알립니다)\n" +
+                   "스팸메일함·휴지통·보낸메일함은 빼 두는 것을 권장합니다. [추천대로]를 누르면 그렇게 체크됩니다.",
         };
         var list = new CheckedListBox { Width = 460, Height = 360, CheckOnClick = true, IntegralHeight = false };
         foreach (var (name, count) in folders)
             list.Items.Add($"{name}  ({count})", selected.Contains(name));
         var all = new Button { Text = "모두 해제", AutoSize = true };
         all.Click += (_, _) => { for (int i = 0; i < list.Items.Count; i++) list.SetItemChecked(i, false); };
+        var rec = new Button { Text = "추천대로", AutoSize = true };
+        rec.Click += (_, _) => { for (int i = 0; i < list.Items.Count; i++) list.SetItemChecked(i, !AppSettings.IsSkipByDefault(folders[i].Name)); };
         var ok = new Button { Text = "저장", DialogResult = DialogResult.OK, AutoSize = true };
         var cancel = new Button { Text = "취소", DialogResult = DialogResult.Cancel, AutoSize = true };
         var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill };
         buttons.Controls.Add(cancel);
         buttons.Controls.Add(ok);
         buttons.Controls.Add(all);
+        buttons.Controls.Add(rec);
         var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Dock = DockStyle.Fill };
         layout.Controls.AddRange(new Control[] { label, list, buttons });
         f.Controls.Add(layout);

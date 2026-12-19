@@ -23,6 +23,24 @@ public sealed class AppSettings
     public string LoginUrlKeyword { get; set; } = "";
     /// <summary>받은메일함 외에 따로 감시할 메일함(예: 국토부). 이름과 마지막으로 본 안읽은 수.</summary>
     public List<FolderWatch> Folders { get; set; } = new() { new FolderWatch { Name = "국토부" } };
+    /// <summary>v0.7.3: [메일함 고르기]에서 한 번이라도 저장했는지. 안 했으면 처음 기본 체크(스팸·휴지통 등 제외)를 보여 준다.</summary>
+    public bool FoldersPicked { get; set; }
+
+    /// <summary>처음 메일함을 고를 때 기본으로 체크하지 않을 메일함(스팸·휴지통·보낸메일·임시보관·'… 비우기').</summary>
+    public static bool IsSkipByDefault(string name)
+    {
+        var n = (name ?? "").Replace(" ", "");
+        return n.Length == 0 || n.Contains("스팸") || n.Contains("휴지통") || n.Contains("비우기") || n.Contains("지운편지") ||
+               n.Contains("지운메일") || n.StartsWith("보낸") || n.Contains("임시") || n.Contains("Spam", StringComparison.OrdinalIgnoreCase) ||
+               n.Contains("Trash", StringComparison.OrdinalIgnoreCase) || n.Contains("Junk", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>아직 메일함을 직접 고른 적이 없는지(예전 버전 사용자는 기본값 '국토부' 하나 그대로일 때만).</summary>
+    public bool FoldersNeverPicked =>
+        !FoldersPicked && (Folders.Count == 0 || (Folders.Count == 1 && Folders[0].Name == "국토부"));
+
+    /// <summary>처음 고를 때 기본 체크: 스팸·휴지통 등을 뺀 전부.</summary>
+    public static List<string> DefaultFolderPick(IEnumerable<string> names) => names.Where(n => !IsSkipByDefault(n)).ToList();
     public int IntervalMin { get; set; } = 5;
     public int ActiveStartHour { get; set; } = 0;
     public int ActiveEndHour { get; set; } = 24;

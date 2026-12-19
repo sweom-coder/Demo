@@ -1407,17 +1407,22 @@ public sealed class MainForm : Form
         }
 
         var inboxName = folders.Select(f => f.Name).FirstOrDefault(n => n.StartsWith("받은메일함") || n.StartsWith("받은편지함"));
-        var selected = new HashSet<string>(_s.Folders.Select(f => f.Name));
+        var firstTime = _s.FoldersNeverPicked;
+        // v0.7.3: 처음 고를 때는 스팸·휴지통·보낸메일함 등을 뺀 전부를 기본 체크. 한 번 저장한 뒤로는 저장한 선택 그대로.
+        var selected = firstTime
+            ? new HashSet<string>(AppSettings.DefaultFolderPick(folders.Select(f => f.Name)))
+            : new HashSet<string>(_s.Folders.Select(f => f.Name));
         // 예전 버전에서 '국토부'처럼 번호 없이 적은 이름도 목록의 '1 국토부'에 체크되도록
         foreach (var f in folders)
             if (_s.Folders.Any(w => w.Name.Replace(" ", "") == f.Name.Replace(" ", "") ||
                                     f.Name.Replace(" ", "").EndsWith(w.Name.Replace(" ", ""))))
                 selected.Add(f.Name);
-        if (inboxName is not null && _s.InboxAlerts) selected.Add(inboxName);
+        if (inboxName is not null && (_s.InboxAlerts || firstTime)) selected.Add(inboxName);
 
         var picked = Dialogs.PickFolders(this, folders, selected);
         if (picked is null) return;
 
+        _s.FoldersPicked = true;
         _s.InboxAlerts = inboxName is not null && picked.Contains(inboxName);
         var counts = folders.ToDictionary(f => f.Name, f => f.Count);
         _s.Folders = picked.Where(n => n != inboxName)
