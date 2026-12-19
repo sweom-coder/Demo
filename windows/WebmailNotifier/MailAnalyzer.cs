@@ -463,7 +463,7 @@ public static class MailAnalyzer
 
         if (string.IsNullOrWhiteSpace(s.CountRegex))
             return new CheckResult(CheckStatus.NotFound, -1,
-                "알림 기준이 없습니다. 받은편지함 화면에서 [알림 기준 찾기]를 실행하세요.");
+                "알림 기준이 없습니다. 받은메일함 화면에서 [설정] → 고급 → [알림 기준 찾기]를 실행하세요.");
 
         if (s.MissingAsZero)
             return new CheckResult(CheckStatus.Ok, 0, "안읽은 메일 0통 (숫자 표시 없음)");

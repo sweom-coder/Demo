@@ -50,7 +50,7 @@ public sealed class SettingsForm : Form
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "WebmailNotifier";
 
-    public SettingsForm(AppSettings s, Action onLogout)
+    public SettingsForm(AppSettings s, Action onLogout, Action? onFindCriteria = null)
     {
         _s = s;
         Text = "설정 - 업무메일 알리미";
@@ -88,7 +88,7 @@ public sealed class SettingsForm : Form
         Row("안읽은 메일 수 패턴", Inline(_regex, Hint("순번"), _index));
         Row("따로 알릴 메일함", _folders);
         Row("로그인 화면 주소 키워드", _loginKw);
-        Full(Hint("※ 패턴은 받은편지함 화면에서 [알림 기준 찾기]를 누르면 자동으로 채워집니다.\n" +
+        Full(Hint("※ 패턴은 알리미가 받은메일함 숫자로 자동으로 잡습니다(직접 고를 일은 아래 '고급' 참고).\n" +
                   "※ '따로 알릴 메일함'은 왼쪽 메일함 목록의 이름 그대로(앞 번호 제외) 적으세요. 그 메일함에 안읽은 메일이 늘면 따로 알립니다."));
 
         Full(Section("확인 주기"));
@@ -254,6 +254,14 @@ public sealed class SettingsForm : Form
         Full(Section("실행"));
         Full(_closeToTray);
         Full(_autoStart);
+
+        Full(Section("고급"));
+        var findCriteria = new Button { Text = "알림 기준 찾기", AutoSize = true, Enabled = onFindCriteria is not null };
+        findCriteria.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); onFindCriteria?.Invoke(); };
+        Full(findCriteria);
+        Full(Hint("※ 평소에는 쓸 일이 없습니다. 웹메일 화면이 바뀌어 새 메일 알림이 멈췄을 때만, 받은메일함 화면을 띄운 채 눌러
+" +
+                  "   화면의 숫자 가운데 '안읽은 메일 수'를 직접 고릅니다. (지금 기준은 아래 '상태'의 새로고침 프레임)"));
 
         Full(Section("상태"));
         Full(new Label

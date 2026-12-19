@@ -62,7 +62,7 @@ public static class DiagReport
         L();
         L("[1] 웹메일 화면");
         L($"  웹메일 화면으로 보임: {Yn(d.LooksWebmail)}   연결 오류 화면: {Yn(d.TopNavFailed)}   비밀번호 칸 보임: {Yn(d.PwVisible)}");
-        L($"  알림 기준: {(d.CriteriaSet ? "있음" : "없음 → 받은메일함에서 [알림 기준 찾기]")}   새로고침 프레임: {(d.FramePath.Length > 0 ? $"{d.FramePath} ({d.FrameUrl})" : "없음")}   이번 새로고침: {(d.FrameReload.Length > 0 ? d.FrameReload : "안 함")}");
+        L($"  알림 기준: {(d.CriteriaSet ? "있음" : "없음 → 받은메일함에서 [설정] → 고급 → [알림 기준 찾기]")}   새로고침 프레임: {(d.FramePath.Length > 0 ? $"{d.FramePath} ({d.FrameUrl})" : "없음")}   이번 새로고침: {(d.FrameReload.Length > 0 ? d.FrameReload : "안 함")}");
         if (d.Screen.Length > 0) L($"  화면 글자(메일 화면이 아닐 때만): {d.Screen}");
         L();
         L("[2] 받은메일함 목록 읽기");

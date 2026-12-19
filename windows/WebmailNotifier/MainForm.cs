@@ -67,7 +67,6 @@ public sealed class MainForm : Form
         var bar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
         bar.Items.Add(Btn("지금 확인", () => _ = RunCheckAsync(manual: true)));
         bar.Items.Add(Btn("알림 받을 메일함", () => _ = PickFoldersAsync()));
-        bar.Items.Add(Btn("알림 기준 찾기", () => _ = FindCriteriaAsync()));
         bar.Items.Add(Btn("설정", OpenSettings));
         bar.Items.Add(Btn("알림 강조·로그인 도움", OpenExtraSettings));
 
@@ -816,7 +815,7 @@ public sealed class MainForm : Form
 
     /// <summary>
     /// 알림 기준이 아직 없거나 새로고침 프레임 정보가 없으면, 메일함 목록 프레임의 '받은메일함 N'을 찾아 자동으로 기준을 잡는다
-    /// (공단 웹메일 구조 기준. 못 찾으면 [알림 기준 찾기]로 직접 지정).
+    /// (공단 웹메일 구조 기준. 못 찾으면 [설정] → 고급 → [알림 기준 찾기]로 직접 지정).
     /// </summary>
     private void TryAutoSetup(PageSnapshot page)
     {
@@ -1428,7 +1427,7 @@ public sealed class MainForm : Form
     private void OpenSettings()
     {
         var oldHome = _s.HomeUrl;
-        using var f = new SettingsForm(_s, () => _ = ManualLogoutAsync());
+        using var f = new SettingsForm(_s, () => _ = ManualLogoutAsync(), () => BeginInvoke(() => _ = FindCriteriaAsync()));
         if (f.ShowDialog(this) == DialogResult.OK)
         {
             _s.Save();
@@ -1621,7 +1620,7 @@ public sealed class MainForm : Form
         if (_s.LastCheckAt is { } t) parts.Add($"마지막 확인 {t:HH:mm} · {_s.LastStatus}");
         if (_s.LoginAt is { } l && _s.MaxSessionHours > 0)
             parts.Add($"자동 로그아웃 {l.AddHours(_s.MaxSessionHours):MM-dd HH:mm}");
-        if (string.IsNullOrWhiteSpace(_s.CountRegex)) parts.Add("알림 기준 미설정 → 받은편지함에서 [알림 기준 찾기]");
+        if (string.IsNullOrWhiteSpace(_s.CountRegex)) parts.Add("알림 기준 미설정 → 받은메일함 화면에서 [설정] → 고급 → [알림 기준 찾기]");
         if (_s.KeepAliveEnabled && _s.LoginAt is not null)
             parts.Add(_s.KeepAliveAlways ? "로그인 항상 유지" : _keepAlivePaused ? "로그인 유지 멈춤(PC 미사용)" : "로그인 유지 중");
         if (_s.PreventSleep) parts.Add("절전 막는 중");
