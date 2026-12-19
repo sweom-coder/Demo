@@ -48,6 +48,8 @@ public sealed class AppSettings
     public string LoginProtected { get; set; } = "";
     /// <summary>화면 표시용 아이디 앞 두 글자("ab***").</summary>
     public string LoginIdHint { get; set; } = "";
+    /// <summary>로그인 화면에서 인증 방식을 '모바일생체인증'으로 골라 둠(v0.6.7, 웹메일 기본값 OTP 대신). 로그인 버튼은 직접.</summary>
+    public bool PreferBioLogin { get; set; } = true;
 
     // ── 휴대폰 알림 (텔레그램) ──
     public bool TelegramEnabled { get; set; }

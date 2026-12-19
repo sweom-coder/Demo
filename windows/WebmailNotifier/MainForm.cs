@@ -30,6 +30,8 @@ public sealed class MainForm : Form
     private int _errorStreak;
     private readonly SemaphoreSlim _loginLock = new(1, 1);
     private bool _loginFilled;           // 이번에 뜬 로그인 화면에 저장된 값을 채웠는지(또는 채울 게 없는지)
+    private bool _bioPicked;             // 이번에 뜬 로그인 화면에서 '모바일생체인증' 고르기를 해 봤는지(v0.6.7, 한 화면에 한 번만)
+    private bool _bioOn;                 // 그 결과 '모바일생체인증'이 골라져 있는지
 
     private DateTime _errorSince;
     private DateTime? _lastOkAt;
@@ -303,7 +305,7 @@ public sealed class MainForm : Form
                     await SaveLoginIfTypedAsync(core);
                 }
                 _prevPwVisible = pwVisible;
-                if (!pwVisible) { _loginFilled = false; return; }
+                if (!pwVisible) { _loginFilled = false; _bioPicked = false; return; }
                 if (await AssistLoginFormAsync(core)) return;
             }
         }
@@ -317,19 +319,41 @@ public sealed class MainForm : Form
         }
     }
 
-    /// <summary>로그인 화면: 지켜보기 시작 + 저장된 값 채우기(한 번만). 로그인 칸을 찾았으면 true.</summary>
+    /// <summary>
+    /// 로그인 화면: '모바일생체인증' 골라 두기(v0.6.7) + 지켜보기 시작 + 저장된 값 채우기. 각각 한 화면에 한 번만.
+    /// 사용자가 그 뒤 OTP로 바꿔 골라도 다시 건드리지 않는다. 할 일을 다 했으면(또는 할 게 없으면) true.
+    /// </summary>
     private async Task<bool> AssistLoginFormAsync(CoreWebView2 core)
     {
+        string? pick = null;
+        if (_s.PreferBioLogin && !_bioPicked)
+        {
+            pick = LoginAssist.JsString(await core.ExecuteScriptAsync(LoginAssist.PickBioJs));
+            if (pick is null or "noform") return false;   // 로그인 칸이 아직 안 그려짐 → 다시 봄
+            _bioPicked = true;
+            _bioOn = pick is "ok" or "already";
+        }
+        bool bio = _s.PreferBioLogin && _bioOn;
+        if (pick == "ok" && !_s.SaveLogin)
+            _status.Text = "로그인 방식을 '모바일생체인증'으로 골라 두었습니다. [로그인]을 누른 뒤 휴대폰에서 인증하세요. (OTP로 바꾸려면 OTP를 직접 고르세요)";
         if (!_s.SaveLogin) return true;
         var watch = LoginAssist.JsString(await core.ExecuteScriptAsync(LoginAssist.WatchJs));
         if (watch is not ("ok" or "watching")) return false;
         if (_loginFilled) return true;
         var saved = LoginAssist.Load(_s, SecretStore.Unprotect);
-        if (saved is null) { _loginFilled = true; return true; }
+        if (saved is null)
+        {
+            _loginFilled = true;
+            if (pick == "ok")
+                _status.Text = "로그인 방식을 '모바일생체인증'으로 골라 두었습니다. [로그인]을 누른 뒤 휴대폰에서 인증하세요. (OTP로 바꾸려면 OTP를 직접 고르세요)";
+            return true;
+        }
         var fill = LoginAssist.JsString(await core.ExecuteScriptAsync(LoginAssist.BuildFillJs(saved.Id, saved.Pw)));
         _loginFilled = fill != "noform";
         if (fill == "ok")
-            _status.Text = $"저장된 로그인 정보({_s.LoginIdHint})를 채웠습니다. [로그인] 버튼을 누르고 OTP는 직접 입력하세요.";
+            _status.Text = bio
+                ? $"저장된 로그인 정보({_s.LoginIdHint})를 채우고 '모바일생체인증'을 골라 두었습니다. [로그인]을 누른 뒤 휴대폰에서 인증하세요."
+                : $"저장된 로그인 정보({_s.LoginIdHint})를 채웠습니다. [로그인] 버튼을 누르고 OTP는 직접 입력하세요.";
         return _loginFilled;
     }
 
@@ -869,6 +893,7 @@ public sealed class MainForm : Form
         core.CookieManager.DeleteAllCookies();
         _prevPwVisible = false;
         _loginFilled = false;
+        _bioPicked = false;
         _s.LoginAt = null;
         _s.Save();
         _loggingOut = false;

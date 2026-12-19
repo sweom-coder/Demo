@@ -118,6 +118,42 @@ public static class LoginAssist
           return 'ok';
         """ + "})(" + JsonSerializer.Serialize(id) + "," + JsonSerializer.Serialize(pw) + ")";
 
+    /// <summary>
+    /// v0.6.7: 로그인 화면의 인증 방식 고르기에서 '모바일생체인증'을 골라 둔다(웹메일 기본값은 OTP).
+    /// 그 라디오 버튼을 사용자가 누른 것처럼 click() 해서 화면 스크립트(OTP 칸 숨기기 등)가 그대로 돌게 한다. 로그인 버튼은 누르지 않는다.
+    /// 라디오 글자는 연결된 label, 감싼 label, 바로 뒤 글자(다음 입력칸 전까지)에서 읽는다.
+    /// 결과: 'ok'(골랐음) | 'already'(이미 골라져 있음) | 'none'(생체인증 버튼 없음) | 'disabled' | 'failed' | 'noform'(로그인 화면 아님)
+    /// </summary>
+    public const string PickBioJs = "(function(){" + FormLibJs + """
+          var f = wnLoginForm(window, 0);
+          if (!f) return 'noform';
+          function text(r){
+            var t = [];
+            try { if (r.labels) for (var i = 0; i < r.labels.length; i++) t.push(r.labels[i].textContent || ''); } catch (x) { }
+            var n = r.nextSibling, k = 0;
+            while (n && k < 4) {
+              if (n.nodeType === 1 && (n.tagName === 'INPUT' || n.tagName === 'SELECT' || n.tagName === 'BUTTON' || (n.querySelector && n.querySelector('input,select,button')))) break;
+              t.push(n.textContent || '');
+              n = n.nextSibling; k++;
+            }
+            t.push(r.value || '', r.id || '', r.title || '');
+            return t.join(' ').replace(/\s+/g, '');
+          }
+          function find(d){
+            var rs = d.querySelectorAll('input[type=radio]');
+            for (var i = 0; i < rs.length; i++) if (/생체|bio|fido/i.test(text(rs[i]))) return rs[i];
+            return null;
+          }
+          var bio = find(f.id.ownerDocument);
+          if (!bio) wnEachWin(window, 0, function(w){ try { if (!bio) bio = find(w.document); } catch (x) { } });
+          if (!bio) return 'none';
+          if (bio.checked) return 'already';
+          if (bio.disabled) return 'disabled';
+          bio.click();
+          return bio.checked ? 'ok' : 'failed';
+        })()
+        """;
+
     /// <summary>ExecuteScriptAsync 결과(JSON 값)를 문자열로. null·오류면 null.</summary>
     public static string? JsString(string? r)
     {

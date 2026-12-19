@@ -29,6 +29,7 @@ if (args.Length == 3 && args[0] == "--folder-shown")
 }
 if (args.Length == 1 && args[0] == "--login-watch-js") { Console.Write(LoginAssist.WatchJs); return 0; }
 if (args.Length == 1 && args[0] == "--login-take-js") { Console.Write(LoginAssist.TakeJs); return 0; }
+if (args.Length == 1 && args[0] == "--login-bio-js") { Console.Write(LoginAssist.PickBioJs); return 0; }
 if (args.Length == 3 && args[0] == "--login-fill-js") { Console.Write(LoginAssist.BuildFillJs(args[1], args[2])); return 0; }
 if (args.Length == 1 && args[0] == "--keepalive-js") { Console.Write(MailAnalyzer.KeepAliveJs); return 0; }
 if (args.Length == 3 && args[0] == "--reload-js") { Console.Write(MailAnalyzer.BuildReloadFrameJs(args[1], args[2])); return 0; }
