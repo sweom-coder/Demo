@@ -224,6 +224,30 @@ public static class MailAnalyzer
         !string.IsNullOrWhiteSpace(page.FolderTree) ||
         Regex.IsMatch(Haystack(page), @"(받은|보낸)\s*(메일|편지)함", RegexOptions.None, RegexTimeout);
 
+    private static readonly Regex SessionEndedRe = new(
+        @"세션.{0,12}(만료|종료|끊)|중복\s*로그인|다른\s*(곳|장소|PC|컴퓨터|브라우저|기기).{0,20}(로그인|접속)|" +
+        @"다시\s*로그인|로그인\s*(이|을|후|하여|해)\s*(필요|이용|주십시오|주세요|하십시오)|접속이\s*(종료|끊)|로그아웃\s*(되었|됐|처리)|" +
+        @"(?i:session\s*(expired|timeout)|login\s*required)",
+        RegexOptions.None, TimeSpan.FromSeconds(2));
+
+    /// <summary>
+    /// 웹메일 화면이 아닌 화면 글자가 '세션이 끝났다'는 안내인지(v0.6.8). 그렇다면 목록 프레임을 다시 불러와도 소용없으므로
+    /// 바로 첫 화면(로그인 화면)으로 돌아가 다시 로그인을 알린다.
+    /// </summary>
+    public static bool LooksSessionEnded(PageSnapshot page) =>
+        !LooksLikeWebmail(page) && SessionEndedRe.IsMatch(Haystack(page));
+
+    /// <summary>
+    /// 웹메일 화면이 아닐 때 화면 글자 앞부분(끊김 기록·점검 창용). 메일 목록 화면이면 메일 내용이 섞일 수 있어 빈 값.
+    /// </summary>
+    public static string ScreenSnippet(PageSnapshot page, int max = 100)
+    {
+        if (LooksLikeWebmail(page)) return "";
+        var t = Regex.Replace(Haystack(page), @"\s+", " ").Trim();
+        t = Regex.Replace(t, @"[\w.+-]+@[\w-]+(\.[\w-]+)+", "(주소)");
+        return t.Length <= max ? t : t[..max] + "…";
+    }
+
     /// <summary>메일함 목록 영역의 텍스트. 화면에서 잘라낸 영역(FolderTree)이 있으면 그것, 없으면 '보낸메일함'이 있는 프레임.</summary>
     public static string FolderScope(PageSnapshot page)
     {
@@ -248,7 +272,8 @@ public static class MailAnalyzer
             @"|메일함\s*(관리|추가)" +
             @"|^(중요|안\s*읽은|읽은|첨부|내게\s*쓴|보낸\s*사람)\s*메일" + // 골라보기
             @"|^새창\s*쓰기$|^기본\s*메일$" +
-            @"|메일\s*쓰기|내게\s*쓰기|^골라\s*보\s*기",
+            @"|메일\s*쓰기|내게\s*쓰기|^골라\s*보\s*기" +
+            @"|\s비우기$|사용량\s*보기",                               // '휴지통 비우기'·'메일함별 사용량 보기'(v0.6.8)
             RegexOptions.IgnoreCase, RegexTimeout);
     }
 

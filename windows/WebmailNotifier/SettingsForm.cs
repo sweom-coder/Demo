@@ -423,7 +423,7 @@ public sealed class SettingsForm : Form
         catch { /* 무시 */ }
     }
 
-    private static bool IsAutoStart()
+    internal static bool IsAutoStart()
     {
         using var k = Registry.CurrentUser.OpenSubKey(RunKey);
         return k?.GetValue(RunName) is string;

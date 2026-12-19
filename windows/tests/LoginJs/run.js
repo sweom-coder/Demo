@@ -9,7 +9,8 @@ let fail = 0;
 const check = (name, ok, d = '') => { if (!ok) fail++; console.log(`${ok ? '  OK  ' : '  FAIL'} ${name} ${ok ? '' : d}`); };
 (async () => {
   execFileSync('dotnet', ['build', proj, '-v', 'q', '-nologo'], { stdio: 'ignore' });
-  const watch = dn('--login-watch-js'), take = dn('--login-take-js'), bio = dn('--login-bio-js');
+  const watch = dn('--login-watch-js'), take = dn('--login-take-js'), bio = dn('--login-bio-js'), state = dn('--login-state-js');
+  const st = async () => JSON.parse(await ev(state));
   const srv = http.createServer((q, r) => {
     const f = path.join(__dirname, q.url.split('?')[0].replace(/^\/$/, '/index.html'));
     if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); }
@@ -63,6 +64,25 @@ const check = (name, ok, d = '') => { if (!ok) fail++; console.log(`${ok ? '  OK
   check('label for 모양도 찾음', await ev(bio) === 'ok' && await main().evaluate(() => document.getElementById('r2').checked));
   await main().goto(base + 'login.html'); await p.waitForTimeout(200);
   check('생체인증 버튼이 없는 로그인 화면은 none', await ev(bio) === 'none');
+
+  // v0.6.8: 로그인 화면 상태 읽기(점검 창·생체인증 진행 알림)
+  await main().goto(base + 'login-bio.html'); await p.waitForTimeout(200);
+  let s1 = await st();
+  check('상태: 실제 화면 모양 — 로그인 칸·생체 안 골라짐·OTP 칸 보임', s1.form && s1.bio === 'unchecked' && s1.otp === 'visible' && !s1.webmail, JSON.stringify(s1));
+  check('상태: 라디오 글자', s1.radios.length === 2 && s1.radios[0].includes('모바일생체인증') && s1.radios[1].startsWith('◉'), JSON.stringify(s1.radios));
+  await ev(bio);
+  s1 = await st();
+  check('상태: 생체 고른 뒤 — checked·OTP 숨김', s1.bio === 'checked' && s1.otp === 'hidden', JSON.stringify(s1));
+  check('상태 읽기는 아무것도 바꾸지 않음', await main().evaluate(() => !window.__clicked && document.getElementById('userPw').value === ''));
+  await main().goto(base + 'bio-wait.html'); await p.waitForTimeout(200);
+  s1 = await st();
+  check('상태: 대기 화면 — 로그인 칸 없음·대기 안내 글자', !s1.form && s1.wait.includes('인증') && !s1.fail, JSON.stringify(s1));
+  await main().goto(base + 'bio-fail.html'); await p.waitForTimeout(200);
+  s1 = await st();
+  check('상태: 실패 안내 글자', s1.form && s1.bio === 'checked' && s1.fail.includes('시간이 초과'), JSON.stringify(s1));
+  await main().goto(base + 'mail.html'); await p.waitForTimeout(200);
+  s1 = await st();
+  check('상태: 메일 화면', !s1.form && s1.bio === 'none', JSON.stringify(s1));
 
   await b.close(); srv.close();
   console.log(fail ? `실패 ${fail}` : '모두 통과'); process.exit(fail ? 1 : 0);
