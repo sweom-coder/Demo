@@ -54,14 +54,14 @@ public sealed class SettingsForm : Form
     {
         _s = s;
         Text = "설정 - 업무메일 알리미";
-        FormBorderStyle = FormBorderStyle.FixedDialog;
+        // v0.7.5: 화면보다 길면 [저장]이 잘리던 문제 — 창은 화면 안 크기로, 내용은 스크롤, [저장]·[취소]는 아래 고정
+        FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = MinimizeBox = false;
-        StartPosition = FormStartPosition.CenterParent;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Padding = new Padding(12);
+        ShowIcon = false;
+        StartPosition = FormStartPosition.Manual;
+        Padding = new Padding(12, 12, 0, 0);
 
-        var t = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
+        var t = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Location = Point.Empty, Margin = new Padding(0, 0, 12, 12) };
         t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
@@ -276,12 +276,24 @@ public sealed class SettingsForm : Form
         var ok = new Button { Text = "저장", DialogResult = DialogResult.None, AutoSize = true };
         var cancel = new Button { Text = "취소", DialogResult = DialogResult.Cancel, AutoSize = true };
         ok.Click += (_, _) => SaveAndClose();
-        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill };
+        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Bottom, Padding = new Padding(0, 6, 12, 8) };
         buttons.Controls.Add(cancel);
         buttons.Controls.Add(ok);
-        Full(buttons);
 
-        Controls.Add(t);
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        scroll.Controls.Add(t);
+        Controls.Add(scroll);
+        Controls.Add(buttons);
+        scroll.BringToFront();   // 아래 버튼 줄을 먼저 자리 잡고 나머지를 내용이 채움
+        Load += (_, _) =>
+        {
+            var content = t.GetPreferredSize(Size.Empty);
+            content = new Size(content.Width + t.Margin.Horizontal + Padding.Horizontal,
+                               content.Height + t.Margin.Vertical + Padding.Vertical + buttons.GetPreferredSize(Size.Empty).Height);
+            var work = Screen.FromControl(Owner ?? this).WorkingArea;
+            Bounds = WindowPlacement.FitDialog(content, Size - ClientSize, SystemInformation.VerticalScrollBarWidth, work, Owner?.Bounds);
+            MinimumSize = new Size(Math.Min(Width, 480), Math.Min(Height, 320));
+        };
         AcceptButton = ok;
         CancelButton = cancel;
         LoadValues();

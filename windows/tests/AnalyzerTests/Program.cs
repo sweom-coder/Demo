@@ -711,6 +711,19 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Check("v0.7.4 여러 통은 한 통씩", pr8.Message is { } pm8 && pm8.Split('•').Length - 1 == 3 && pm8.Contains("[3 업체] 견적서 송부"), pr8.Message);
 }
 
+// 23. v0.7.5 긴 설정 창을 화면 안으로
+{
+    var work = new System.Drawing.Rectangle(0, 0, 1512, 2110);   // 박사님 화면(작업 표시줄 뺀 높이 가정)
+    var ownerR = new System.Drawing.Rectangle(100, 50, 1300, 2000);
+    var big = WindowPlacement.FitDialog(new System.Drawing.Size(1100, 2600), new System.Drawing.Size(16, 39), 17, work, ownerR);
+    Check("v0.7.5 설정 창: 화면 95% 안 높이", big.Height <= (int)(work.Height * 0.95) && big.Bottom <= work.Bottom && big.Top >= work.Top, big.ToString());
+    Check("v0.7.5 설정 창: 줄이면 스크롤 막대 폭만큼 넓힘", big.Width == 1100 + 16 + 17, big.ToString());
+    var small = WindowPlacement.FitDialog(new System.Drawing.Size(600, 400), new System.Drawing.Size(16, 39), 17, work, ownerR);
+    Check("v0.7.5 설정 창: 작으면 그대로·기준 창 가운데", small.Width == 616 && small.Height == 439 && Math.Abs(small.Left + small.Width / 2 - 750) <= 1, small.ToString());
+    var edge = WindowPlacement.FitDialog(new System.Drawing.Size(600, 400), new System.Drawing.Size(16, 39), 17, work, new System.Drawing.Rectangle(1400, 1900, 200, 200));
+    Check("v0.7.5 설정 창: 화면 밖으로 안 나감", edge.Right <= work.Right && edge.Bottom <= work.Bottom, edge.ToString());
+}
+
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략
 Console.WriteLine($"\n결과: {pass} 통과, {fail} 실패");
 return fail == 0 ? 0 : 1;
