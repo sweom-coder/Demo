@@ -183,9 +183,12 @@ public static class Telegram
     public static string NewMailMessage(IReadOnlyList<string> folderHits, IReadOnlyList<string> parts, int inboxUnread) =>
         NewMailMessage(folderHits, parts, inboxUnread, Array.Empty<MailRow>(), 0);
 
-    /// <summary>detail: 0 = 메일 수만, 1 = 보낸 사람(이름)까지, 2 = 보낸 사람 + 제목.</summary>
+    /// <summary>
+    /// detail: 0 = 메일 수만, 1 = 보낸 사람(이름)까지, 2 = 보낸 사람 + 제목.
+    /// missing: 보낸 사람·제목을 읽지 못한 메일 수(detail 1·2일 때만 한 줄로 알림), missingWhy: 그 까닭.
+    /// </summary>
     public static string NewMailMessage(IReadOnlyList<string> folderHits, IReadOnlyList<string> parts, int inboxUnread,
-        IReadOnlyList<MailRow> mails, int detail)
+        IReadOnlyList<MailRow> mails, int detail, int missing = 0, string? missingWhy = null)
     {
         var lines = new List<string>
         {
@@ -197,12 +200,15 @@ public static class Telegram
                 lines.Add(detail >= 2
                     ? $"• {MailList.NameOnly(m.Sender)}\n   {MailList.Short(m.Subject, 80)}"
                     : $"• {MailList.NameOnly(m.Sender)}");
-            if (folderHits.Count > 0) lines.Add(string.Join(", ", parts));
+            lines.Add(string.Join(", ", parts));   // v0.7.4: 받은메일함만이어도 몇 통인지 함께
         }
         else
         {
             lines.Add(string.Join(", ", parts));
         }
+        if (detail > 0 && missing > 0)
+            lines.Add($"({(mails.Count > 0 ? "그 밖 " : "")}{missing}통은 보낸 사람·제목을 읽지 못함" +
+                      (string.IsNullOrEmpty(missingWhy) ? ")" : $": {missingWhy})"));
         lines.Add($"받은메일함 안읽음 {inboxUnread}통");
         return string.Join("\n", lines);
     }

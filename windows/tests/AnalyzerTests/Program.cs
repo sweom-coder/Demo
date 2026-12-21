@@ -649,6 +649,68 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Check("메일함: 한 번 저장하면 처음 아님", !new AppSettings { FoldersPicked = true }.FoldersNeverPicked);
 }
 
+// 22. v0.7.4 텔레그램: 메일마다 보낸 사람·제목, 목록 못 읽으면 잠깐 미뤘다 보냄
+{
+    var t0 = new DateTime(2026, 12, 21, 10, 15, 0);
+    var kRow = new MailRow("김연구<kim@katri.re.kr>", "R155 개정안 검토 의견 요청", "10:14", true);
+    var iRow = new MailRow("이주무관<lee@molit.go.kr>", "SW 업데이트 고시 회의 안내", "14:00", true);
+    PhoneHold.Folder F(string n, int inc, bool read = false, bool tried = false, params MailRow[] rows) => new(n, inc, read, tried, rows);
+
+    // 메일 수만(0): 예전처럼 바로, 이름·제목 없음
+    var ph0 = new PhoneHold();
+    var pr0 = ph0.Build(t0, 0, true, 6, 0, false, new List<MailRow>(), new[] { F("1 KATRI 커넥", 1) });
+    Check("v0.7.4 메일 수만: 바로 보냄·제목 없음", pr0.Message is { } pm0 && pm0.Contains("1 KATRI 커넥 +1") && !pm0.Contains("R155") && pr0.NewlyHeld.Count == 0, pr0.Message);
+
+    // 보낸 사람+제목(2): 메일함 목록을 읽었으면 바로 이름·제목
+    var ph1 = new PhoneHold();
+    var pr1 = ph1.Build(t0, 2, true, 6, 0, false, new List<MailRow>(), new[] { F("1 KATRI 커넥", 1, read: true, rows: kRow) });
+    Console.WriteLine("     휴대폰[읽음] " + pr1.Message?.Replace("\n", " / "));
+    Check("v0.7.4 읽었으면 보낸 사람·제목", pr1.Message is { } pm1 && pm1.Contains("김연구") && pm1.Contains("[1 KATRI 커넥] R155 개정안") && !pm1.Contains("읽지 못함"), pr1.Message);
+
+    // 창을 쓰는 중이라 목록을 안 열었으면 미루고, 다음 확인에서 읽으면 이름·제목과 함께
+    var ph2 = new PhoneHold();
+    var pr2a = ph2.Build(t0, 2, true, 6, 0, false, new List<MailRow>(), new[] { F("1 KATRI 커넥", 1) });
+    Check("v0.7.4 목록 못 열면 미룸", pr2a.Message is null && pr2a.NewlyHeld.SequenceEqual(new[] { "1 KATRI 커넥" }) && ph2.Held("1 KATRI 커넥") == 1);
+    var pr2b = ph2.Build(t0.AddMinutes(5), 2, true, 6, 0, false, new List<MailRow>(), new[] { F("1 KATRI 커넥", 0, read: true, rows: kRow) });
+    Check("v0.7.4 다음 확인에서 읽어 보냄", pr2b.Message is { } pm2 && pm2.Contains("1 KATRI 커넥 +1") && pm2.Contains("R155 개정안") && ph2.Held("1 KATRI 커넥") == 0, pr2b.Message);
+
+    // 15분 넘게 못 읽으면 수만 보내고 까닭 표시
+    var ph3 = new PhoneHold();
+    ph3.Build(t0, 2, true, 6, 0, false, new List<MailRow>(), new[] { F("3 업체", 1) });
+    var pr3b = ph3.Build(t0.AddMinutes(5), 2, true, 6, 0, false, new List<MailRow>(), new[] { F("3 업체", 1) });
+    Check("v0.7.4 미룬 사이 또 오면 합쳐서 계속 미룸", pr3b.Message is null && ph3.Held("3 업체") == 2);
+    var pr3c = ph3.Build(t0.AddMinutes(16), 2, true, 6, 0, false, new List<MailRow>(), new[] { F("3 업체", 0) });
+    Console.WriteLine("     휴대폰[15분 초과] " + pr3c.Message?.Replace("\n", " / "));
+    Check("v0.7.4 15분 지나면 수와 까닭", pr3c.Message is { } pm3 && pm3.Contains("3 업체 +2") && pm3.Contains("2통은 보낸 사람·제목을 읽지 못함") && pm3.Contains("창을 쓰는 중"), pr3c.Message);
+
+    // 읽으려 했지만 실패했으면 미루지 않고 까닭과 함께
+    var ph4 = new PhoneHold();
+    var pr4 = ph4.Build(t0, 2, true, 6, 0, false, new List<MailRow>(), new[] { F("9 차단메일 안내", 1, tried: true) });
+    Check("v0.7.4 읽기 실패는 바로 보냄", pr4.Message is { } pm4 && pm4.Contains("9 차단메일 안내 +1") && pm4.Contains("목록에서 찾지 못함"), pr4.Message);
+
+    // 받은메일함: 목록이 아닌 화면이면 미뤘다가 목록에서 찾으면 함께
+    var ph5 = new PhoneHold();
+    var pr5a = ph5.Build(t0, 2, true, 7, 1, false, new List<MailRow>(), Array.Empty<PhoneHold.Folder>());
+    Check("v0.7.4 받은메일함 목록 아니면 미룸", pr5a.Message is null && ph5.Held(PhoneHold.InboxKey) == 1);
+    var pr5b = ph5.Build(t0.AddMinutes(5), 2, true, 7, 0, true, new List<MailRow> { iRow }, Array.Empty<PhoneHold.Folder>());
+    Console.WriteLine("     휴대폰[받은메일함] " + pr5b.Message?.Replace("\n", " / "));
+    Check("v0.7.4 받은메일함 보낸 사람·제목", pr5b.Message is { } pm5 && pm5.StartsWith("📬 새 업무메일") && pm5.Contains("이주무관") && pm5.Contains("SW 업데이트 고시") && pm5.Contains("받은메일함 +1"), pr5b.Message);
+
+    // 텔레그램이 꺼져 있으면 미루지 않음, 감시에서 빠진 메일함 기록은 버림
+    var ph6 = new PhoneHold();
+    Check("v0.7.4 텔레그램 꺼짐이면 미루지 않음", ph6.Build(t0, 2, false, 6, 0, false, new List<MailRow>(), new[] { F("3 업체", 1) }).NewlyHeld.Count == 0);
+    var ph7 = new PhoneHold();
+    ph7.Build(t0, 2, true, 6, 0, false, new List<MailRow>(), new[] { F("3 업체", 1) });
+    ph7.Build(t0.AddMinutes(1), 2, true, 6, 0, false, new List<MailRow>(), Array.Empty<PhoneHold.Folder>());
+    Check("v0.7.4 감시에서 빠진 메일함은 버림", ph7.Held("3 업체") == 0);
+
+    // 여러 통: 한 통씩 목록으로
+    var ph8 = new PhoneHold();
+    var pr8 = ph8.Build(t0, 2, true, 8, 2, true, new List<MailRow> { iRow, kRow }, new[] { F("3 업체", 1, read: true, rows: new MailRow("박대리<park@corp.com>", "견적서 송부", "10:10", true)) });
+    Console.WriteLine("     휴대폰[여러 통] " + pr8.Message?.Replace("\n", " / "));
+    Check("v0.7.4 여러 통은 한 통씩", pr8.Message is { } pm8 && pm8.Split('•').Length - 1 == 3 && pm8.Contains("[3 업체] 견적서 송부"), pr8.Message);
+}
+
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략
 Console.WriteLine($"\n결과: {pass} 통과, {fail} 실패");
 return fail == 0 ? 0 : 1;
