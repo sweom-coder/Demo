@@ -282,6 +282,7 @@ public sealed class SettingsForm : Form
 
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         scroll.Controls.Add(t);
+        KeepValuesOnWheel(t, scroll);
         Controls.Add(scroll);
         Controls.Add(buttons);
         scroll.BringToFront();   // 아래 버튼 줄을 먼저 자리 잡고 나머지를 내용이 채움
@@ -297,6 +298,23 @@ public sealed class SettingsForm : Form
         AcceptButton = ok;
         CancelButton = cancel;
         LoadValues();
+    }
+
+    /// <summary>v0.7.6: 휠로 창을 내리다가 고르기 칸·숫자 칸의 값이 바뀌지 않게, 그 칸 위의 휠도 창 스크롤로 쓴다(펼친 목록은 그대로).</summary>
+    private static void KeepValuesOnWheel(Control parent, Panel scroll)
+    {
+        foreach (Control c in parent.Controls)
+        {
+            if (c is ComboBox or NumericUpDown)
+                c.MouseWheel += (_, e) =>
+                {
+                    if (c is ComboBox { DroppedDown: true }) return;
+                    if (e is HandledMouseEventArgs h) h.Handled = true;
+                    scroll.AutoScrollPosition = new Point(0, -scroll.AutoScrollPosition.Y - e.Delta);
+                };
+            else
+                KeepValuesOnWheel(c, scroll);
+        }
     }
 
     private bool _loading;

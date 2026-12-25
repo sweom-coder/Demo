@@ -19,8 +19,8 @@ public sealed class PhoneHold
     /// <summary>이번 확인의 메일함 하나. Read: 목록을 읽음(Rows = 새 메일 줄), Tried: 읽으려 했으나 실패.</summary>
     public sealed record Folder(string Name, int Increase, bool Read, bool Tried, IReadOnlyList<MailRow> Rows);
 
-    /// <summary>Message: 보낼 텔레그램 글(없으면 null). NewlyHeld: 이번에 미룬 메일함.</summary>
-    public sealed record Result(string? Message, List<string> NewlyHeld);
+    /// <summary>Message: 보낼 텔레그램 글(없으면 null). Html: 텔레그램 HTML 서식을 쓴 글인지. NewlyHeld: 이번에 미룬 메일함.</summary>
+    public sealed record Result(string? Message, bool Html, List<string> NewlyHeld);
 
     public Result Build(DateTime now, int detail, bool telegramOn, int inboxUnread,
         int inboxIncrease, bool inboxRead, IReadOnlyList<MailRow> inboxMails, IEnumerable<Folder> folders)
@@ -28,10 +28,9 @@ public sealed class PhoneHold
         bool canHold = detail > 0 && telegramOn;
         var parts = new List<string>();
         var hits = new List<string>();
-        var mails = new List<MailRow>();
+        var groups = new List<PhoneMessage.Group>();
         var held = new List<string>();
-        int missing = 0;
-        bool expired = false;
+        static string Why(bool expired) => expired ? "알리미 창을 쓰는 중이라 목록을 열지 않음" : "목록에서 찾지 못함";
 
         bool Old(string key) => _held.TryGetValue(key, out var h) && now - h.Since >= HoldMax;
         void Hold(string key, int inc) => _held[key] = (inc, _held.TryGetValue(key, out var h) ? h.Since : now);
@@ -46,10 +45,7 @@ public sealed class PhoneHold
             {
                 _held.Remove(InboxKey);
                 parts.Add($"받은메일함 +{inboxPend}");
-                var got = inboxMails.Take(inboxPend).ToList();
-                mails.AddRange(got);
-                missing += inboxPend - got.Count;
-                expired |= old && !inboxRead;
+                groups.Add(new("받은메일함", inboxPend, inboxMails.Take(inboxPend).ToList(), Why(old && !inboxRead)));
             }
         }
 
@@ -65,18 +61,14 @@ public sealed class PhoneHold
             _held.Remove(f.Name);
             parts.Add($"{f.Name} +{pend}");
             hits.Add(f.Name);
-            var got = (f.Read ? f.Rows : Array.Empty<MailRow>()).Take(pend)
-                .Select(m => m with { Subject = $"[{f.Name}] {m.Subject}" }).ToList();
-            mails.AddRange(got);
-            missing += pend - got.Count;
-            expired |= old && !f.Read && !f.Tried;
+            groups.Add(new(f.Name, pend, (f.Read ? f.Rows : Array.Empty<MailRow>()).Take(pend).ToList(), Why(old && !f.Read && !f.Tried)));
         }
         // 감시 목록에서 빠진 메일함의 미룬 기록은 버린다
         foreach (var k in _held.Keys.Where(k => k != InboxKey && !names.Contains(k)).ToList()) _held.Remove(k);
 
-        if (parts.Count == 0) return new Result(null, held);
-        if (mails.Count > 8) mails = mails.Take(8).ToList();   // 나머지는 아래 메일함별 수로 알 수 있음
-        var why = expired ? "알리미 창을 쓰는 중이라 목록을 열지 않음" : "목록에서 찾지 못함";
-        return new Result(Telegram.NewMailMessage(hits, parts, inboxUnread, mails, detail, detail > 0 ? missing : 0, why), held);
+        if (parts.Count == 0) return new Result(null, false, held);
+        return detail > 0
+            ? new Result(PhoneMessage.Build(groups, inboxUnread, detail), true, held)
+            : new Result(Telegram.NewMailMessage(hits, parts, inboxUnread), false, held);
     }
 }

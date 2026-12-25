@@ -208,9 +208,9 @@ Check("열쇠: 다음 날 날짜가 붙어도 같은 메일", today.Key == nextD
 Check("열쇠: 오후 3:05 = 15:05", new MailRow("a", "b", "오후 3:05", false).Key == new MailRow("a", "b", "2026/12/02 15:05", false).Key);
 var seenToday = MailList.Remember(new List<string>(), new[] { today });
 Check("새 메일: 날짜 표시만 바뀐 줄은 새 메일 아님", MailList.FindNew(new List<MailRow> { nextDay }, new HashSet<string>(seenToday), 1).Count == 0);
-var m0 = WebmailNotifier.Telegram.NewMailMessage(Array.Empty<string>(), new[] { "받은메일함 +1" }, 34, found, 0);
-var m1 = WebmailNotifier.Telegram.NewMailMessage(Array.Empty<string>(), new[] { "받은메일함 +1" }, 34, found, 1);
-var m2 = WebmailNotifier.Telegram.NewMailMessage(Array.Empty<string>(), new[] { "받은메일함 +1" }, 34, found, 2);
+var m0 = WebmailNotifier.Telegram.NewMailMessage(Array.Empty<string>(), new[] { "받은메일함 +1" }, 34);
+var m1 = PhoneMessage.Build(new[] { new PhoneMessage.Group("받은메일함", 1, found) }, 34, 1);
+var m2 = PhoneMessage.Build(new[] { new PhoneMessage.Group("받은메일함", 1, found) }, 34, 2);
 Console.WriteLine("     휴대폰[수만] " + m0.Replace("\n", " / "));
 Console.WriteLine("     휴대폰[보낸사람] " + m1.Replace("\n", " / "));
 Console.WriteLine("     휴대폰[+제목] " + m2.Replace("\n", " / "));
@@ -454,8 +454,8 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Check("메일함 새 메일: 늘지 않았으면 없음", MailList.FindNewInFolder(fr, new HashSet<string>(), 0).Count == 0);
     var oj = MailList.BuildOpenFolderJs("업체");
     Check("메일함 열기 스크립트: 최상위 이동 없음·이름 전달", !oj.Contains("top.location") && !oj.Contains("location.href =") && oj.EndsWith("})(" + System.Text.Json.JsonSerializer.Serialize(new[] { "업체" }) + ")"));
-    var tg = Telegram.NewMailMessage(new[] { "업체" }, new[] { "업체 +1" }, 7, new List<MailRow> { new("홍길동<h@x.com>", "[업체] 견적 회신", "", true) }, 2);
-    Check("텔레그램: 다른 메일함 메일도 보낸 사람·제목", tg.Contains("홍길동") && tg.Contains("[업체] 견적 회신") && tg.Contains("업체 +1"), tg);
+    var tg = PhoneMessage.Build(new[] { new PhoneMessage.Group("업체", 1, new List<MailRow> { new("홍길동<h@x.com>", "견적 회신", "", true) }) }, 7, 2);
+    Check("텔레그램: 다른 메일함 메일도 보낸 사람·제목", tg.Contains("홍길동") && tg.Contains("견적 회신") && tg.Contains("<b>업체</b> 1통"), tg);
     var fw = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"Folders\":[{\"Name\":\"업체\",\"LastCount\":3}]}")!;
     Check("설정: 예전 메일함 설정도 읽힘(본 기록 빈 목록)", fw.Folders[0].SeenKeys.Count == 0 && fw.Folders[0].LastCount == 3);
 }
@@ -584,7 +584,7 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Check("PC 알림: 길면 250자에서 자름", x5.Length <= 251, x5.Length.ToString());
     var ipl = MailAlert.PopupLines(items, new List<(string, string, int)> { ("1 국토부", "국토부", 1), ("9 국회", "국회", 2) }, true);
     Check("알림창 줄: 중요 메일만 + 줄 못 읽은 중요 메일함", ipl.Count == 3 && ipl[0].StartsWith("김의원실") && ipl[2].Contains("[국회] 새 메일 +2"), string.Join(" / ", ipl));
-    var tg = Telegram.NewMailMessage(new[] { "1 국토부" }, new[] { "1 국토부 +1" }, 7, new List<MailRow> { im3 with { Subject = "[1 국토부] 회의 안내" } }, 0);
+    var tg = Telegram.NewMailMessage(new[] { "1 국토부" }, new[] { "1 국토부 +1" }, 7);
     Check("텔레그램: 기본(메일 수만)은 그대로 제목·이름 없음", !tg.Contains("회의 안내") && !tg.Contains("박주무관") && !tg.Contains("중요"), tg);
 }
 
@@ -659,20 +659,20 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     // 메일 수만(0): 예전처럼 바로, 이름·제목 없음
     var ph0 = new PhoneHold();
     var pr0 = ph0.Build(t0, 0, true, 6, 0, false, new List<MailRow>(), new[] { F("1 KATRI 커넥", 1) });
-    Check("v0.7.4 메일 수만: 바로 보냄·제목 없음", pr0.Message is { } pm0 && pm0.Contains("1 KATRI 커넥 +1") && !pm0.Contains("R155") && pr0.NewlyHeld.Count == 0, pr0.Message);
+    Check("v0.7.4 메일 수만: 바로 보냄·제목 없음", pr0.Message is { } pm0 && pm0.Contains("1 KATRI 커넥 +1") && !pm0.Contains("R155") && !pr0.Html && !pm0.Contains("<b>") && pr0.NewlyHeld.Count == 0, pr0.Message);
 
     // 보낸 사람+제목(2): 메일함 목록을 읽었으면 바로 이름·제목
     var ph1 = new PhoneHold();
     var pr1 = ph1.Build(t0, 2, true, 6, 0, false, new List<MailRow>(), new[] { F("1 KATRI 커넥", 1, read: true, rows: kRow) });
     Console.WriteLine("     휴대폰[읽음] " + pr1.Message?.Replace("\n", " / "));
-    Check("v0.7.4 읽었으면 보낸 사람·제목", pr1.Message is { } pm1 && pm1.Contains("김연구") && pm1.Contains("[1 KATRI 커넥] R155 개정안") && !pm1.Contains("읽지 못함"), pr1.Message);
+    Check("v0.7.4 읽었으면 보낸 사람·제목", pr1.Message is { } pm1 && pm1.Contains("김연구") && pm1.Contains("<b>1 KATRI 커넥</b> 1통") && pm1.Contains("R155 개정안") && pr1.Html && !pm1.Contains("읽지 못함"), pr1.Message);
 
     // 창을 쓰는 중이라 목록을 안 열었으면 미루고, 다음 확인에서 읽으면 이름·제목과 함께
     var ph2 = new PhoneHold();
     var pr2a = ph2.Build(t0, 2, true, 6, 0, false, new List<MailRow>(), new[] { F("1 KATRI 커넥", 1) });
     Check("v0.7.4 목록 못 열면 미룸", pr2a.Message is null && pr2a.NewlyHeld.SequenceEqual(new[] { "1 KATRI 커넥" }) && ph2.Held("1 KATRI 커넥") == 1);
     var pr2b = ph2.Build(t0.AddMinutes(5), 2, true, 6, 0, false, new List<MailRow>(), new[] { F("1 KATRI 커넥", 0, read: true, rows: kRow) });
-    Check("v0.7.4 다음 확인에서 읽어 보냄", pr2b.Message is { } pm2 && pm2.Contains("1 KATRI 커넥 +1") && pm2.Contains("R155 개정안") && ph2.Held("1 KATRI 커넥") == 0, pr2b.Message);
+    Check("v0.7.4 다음 확인에서 읽어 보냄", pr2b.Message is { } pm2 && pm2.Contains("<b>1 KATRI 커넥</b> 1통") && pm2.Contains("R155 개정안") && ph2.Held("1 KATRI 커넥") == 0, pr2b.Message);
 
     // 15분 넘게 못 읽으면 수만 보내고 까닭 표시
     var ph3 = new PhoneHold();
@@ -681,12 +681,12 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Check("v0.7.4 미룬 사이 또 오면 합쳐서 계속 미룸", pr3b.Message is null && ph3.Held("3 업체") == 2);
     var pr3c = ph3.Build(t0.AddMinutes(16), 2, true, 6, 0, false, new List<MailRow>(), new[] { F("3 업체", 0) });
     Console.WriteLine("     휴대폰[15분 초과] " + pr3c.Message?.Replace("\n", " / "));
-    Check("v0.7.4 15분 지나면 수와 까닭", pr3c.Message is { } pm3 && pm3.Contains("3 업체 +2") && pm3.Contains("2통은 보낸 사람·제목을 읽지 못함") && pm3.Contains("창을 쓰는 중"), pr3c.Message);
+    Check("v0.7.4 15분 지나면 수와 까닭", pr3c.Message is { } pm3 && pm3.Contains("<b>3 업체</b> 2통") && pm3.Contains("2통은 보낸 사람·제목을 읽지 못함") && pm3.Contains("창을 쓰는 중"), pr3c.Message);
 
     // 읽으려 했지만 실패했으면 미루지 않고 까닭과 함께
     var ph4 = new PhoneHold();
     var pr4 = ph4.Build(t0, 2, true, 6, 0, false, new List<MailRow>(), new[] { F("9 차단메일 안내", 1, tried: true) });
-    Check("v0.7.4 읽기 실패는 바로 보냄", pr4.Message is { } pm4 && pm4.Contains("9 차단메일 안내 +1") && pm4.Contains("목록에서 찾지 못함"), pr4.Message);
+    Check("v0.7.4 읽기 실패는 바로 보냄", pr4.Message is { } pm4 && pm4.Contains("<b>9 차단메일 안내</b> 1통") && pm4.Contains("목록에서 찾지 못함"), pr4.Message);
 
     // 받은메일함: 목록이 아닌 화면이면 미뤘다가 목록에서 찾으면 함께
     var ph5 = new PhoneHold();
@@ -694,7 +694,7 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Check("v0.7.4 받은메일함 목록 아니면 미룸", pr5a.Message is null && ph5.Held(PhoneHold.InboxKey) == 1);
     var pr5b = ph5.Build(t0.AddMinutes(5), 2, true, 7, 0, true, new List<MailRow> { iRow }, Array.Empty<PhoneHold.Folder>());
     Console.WriteLine("     휴대폰[받은메일함] " + pr5b.Message?.Replace("\n", " / "));
-    Check("v0.7.4 받은메일함 보낸 사람·제목", pr5b.Message is { } pm5 && pm5.StartsWith("📬 새 업무메일") && pm5.Contains("이주무관") && pm5.Contains("SW 업데이트 고시") && pm5.Contains("받은메일함 +1"), pr5b.Message);
+    Check("v0.7.4 받은메일함 보낸 사람·제목", pr5b.Message is { } pm5 && pm5.StartsWith("📬 <b>새 메일 1통</b> · 받은메일함 안읽음 7통") && pm5.Contains("이주무관") && pm5.Contains("SW 업데이트 고시") && pm5.Contains("<b>받은메일함</b> 1통"), pr5b.Message);
 
     // 텔레그램이 꺼져 있으면 미루지 않음, 감시에서 빠진 메일함 기록은 버림
     var ph6 = new PhoneHold();
@@ -708,7 +708,7 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     var ph8 = new PhoneHold();
     var pr8 = ph8.Build(t0, 2, true, 8, 2, true, new List<MailRow> { iRow, kRow }, new[] { F("3 업체", 1, read: true, rows: new MailRow("박대리<park@corp.com>", "견적서 송부", "10:10", true)) });
     Console.WriteLine("     휴대폰[여러 통] " + pr8.Message?.Replace("\n", " / "));
-    Check("v0.7.4 여러 통은 한 통씩", pr8.Message is { } pm8 && pm8.Split('•').Length - 1 == 3 && pm8.Contains("[3 업체] 견적서 송부"), pr8.Message);
+    Check("v0.7.4 여러 통은 한 통씩", pr8.Message is { } pm8 && pm8.Split("\n– ").Length - 1 == 3 && pm8.Contains("<b>3 업체</b> 1통\n<blockquote>견적서 송부\n– 박대리</blockquote>"), pr8.Message);
 }
 
 // 23. v0.7.5 긴 설정 창을 화면 안으로
@@ -722,6 +722,70 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
     Check("v0.7.5 설정 창: 작으면 그대로·기준 창 가운데", small.Width == 616 && small.Height == 439 && Math.Abs(small.Left + small.Width / 2 - 750) <= 1, small.ToString());
     var edge = WindowPlacement.FitDialog(new System.Drawing.Size(600, 400), new System.Drawing.Size(16, 39), 17, work, new System.Drawing.Rectangle(1400, 1900, 200, 200));
     Check("v0.7.5 설정 창: 화면 밖으로 안 나감", edge.Right <= work.Right && edge.Bottom <= work.Bottom, edge.ToString());
+}
+
+// 24. v0.7.6 휴대폰 알림 가독성: ’26.12.26 실제 알림 모양을 본뜬 여섯 통
+{
+    MailRow Q(string from, string subject, string time) => new(from, subject, time, true);
+    const string nst = "[과기정통부] NST 소관 출연연 우수 연구성과 온라인 참여 안내(재발송)";
+    var qInbox = new List<MailRow>
+    {
+        Q("범부처통합연구지원시스템<no@iris.go.kr>", nst, "07:10"),
+        Q("범부처통합연구지원시스템<no@iris.go.kr>", nst, "07:11"),
+        Q("범부처통합연구지원시스템<no@iris.go.kr>", "대표연구성과 온라인 참여안내", "07:12"),
+    };
+    var qKaia = new[] { Q("국토교통과학기술진흥원<a@kaia.re.kr>", "[KAIA] 건설기계 무인화 시스템 및 방법, 2026.12.24.(목))", "07:13") };
+    var qBlock = new[]
+    {
+        Q("차단메일알림<b@x.kr>", "[차단 메일 안내] 일일 스팸 및 해킹 의심 메일 현황 안내 (12월 24일자 12시)", "07:14"),
+        Q("차단메일알림<b@x.kr>", "[차단 메일 안내] 일일 스팸 및 해킹 의심 메일 현황 안내 (12월 24일자 08시)", "07:15"),
+    };
+    var qNow = new DateTime(2026, 12, 26, 7, 20, 0);
+    var qRes = new PhoneHold().Build(qNow, 2, true, 14, 3, true, qInbox, new[]
+    {
+        new PhoneHold.Folder("2 KAIA KADIF", 1, true, false, qKaia),
+        new PhoneHold.Folder("9 차단메일 안내", 2, true, false, qBlock),
+    });
+    Console.WriteLine("----- 휴대폰 글(HTML) -----\n" + qRes.Message + "\n-----");
+    var qExpect = "📬 <b>새 메일 6통</b> · 받은메일함 안읽음 14통\n\n" +
+        "📁 <b>받은메일함</b> 3통\n<blockquote>" + nst + " <b>×2</b>\n– 범부처통합연구지원시스템\n\n대표연구성과 온라인 참여안내\n– 범부처통합연구지원시스템</blockquote>\n\n" +
+        "📁 <b>2 KAIA KADIF</b> 1통\n<blockquote>[KAIA] 건설기계 무인화 시스템 및 방법, 2026.12.24.(목))\n– 국토교통과학기술진흥원</blockquote>\n\n" +
+        "🛡 9 차단메일 안내 2통";
+    Check("v0.7.6 실제 알림 여섯 통 전체 모양", qRes.Message == qExpect && qRes.Html);
+
+    PhoneMessage.Group G(string f, int n, params MailRow[] rows) => new(f, n, rows, "목록에서 찾지 못함");
+    bool TagsOk(string h) => System.Text.RegularExpressions.Regex.Matches(h, "<b>").Count == System.Text.RegularExpressions.Regex.Matches(h, "</b>").Count
+        && System.Text.RegularExpressions.Regex.Matches(h, "<blockquote>").Count == System.Text.RegularExpressions.Regex.Matches(h, "</blockquote>").Count
+        && !System.Text.RegularExpressions.Regex.IsMatch(h.Replace("<b>", "").Replace("</b>", "").Replace("<blockquote>", "").Replace("</blockquote>", ""), "[<>]|&(?!amp;|lt;|gt;)");
+
+    // 특수문자
+    var qs = PhoneMessage.Build(new[] { G("R&D <공용>", 1, Q("AT&T <Kim><k@x.com>", "<b>굵게</b> R&D 1<2 &amp; \"인용\" _별_*표* [링크](x)", "08:00")) }, 1, 2);
+    Check("v0.7.6 특수문자: 서식으로 새지 않음", TagsOk(qs) && qs.Contains("&lt;b&gt;굵게&lt;/b&gt; R&amp;D 1&lt;2 &amp;amp; \"인용\""), qs);
+    Check("v0.7.6 서식 뺀 글: 원래 글자 그대로", PhoneMessage.ToPlain(qs).Contains("\n<b>굵게</b> R&D 1<2 &amp; \"인용\" _별_*표* [링크](x)\n– AT&T") && !PhoneMessage.ToPlain(qs).Contains("blockquote"), PhoneMessage.ToPlain(qs));
+
+    // 글자 수 제한: 가장 긴 경우(메일함 40개, 긴 제목 = 전부 바뀌는 글자)
+    var qLong = Enumerable.Range(0, 40).Select(i => G(new string('&', 60) + i, 5,
+        Enumerable.Range(0, 5).Select(j => Q(new string('<', 90) + $"{i}-{j}", $"{i}-{j}" + new string('&', 300), "")).ToArray())).ToList();
+    var qm = PhoneMessage.Build(qLong, 999, 2);
+    var qmPlain = PhoneMessage.ToPlain(qm);
+    Check("v0.7.6 글자 제한 4096자 안·태그 안 잘림", qmPlain.Length <= 4096 && TagsOk(qm), qmPlain.Length.ToString());
+
+    var emoji = PhoneMessage.Build(new[] { G("받은메일함", 1, Q("가", new string('가', 79) + "😀끝", "")) }, 1, 2);
+    Check("v0.7.6 이모지 가운데를 자르지 않음", emoji.Contains("<blockquote>" + new string('가', 79) + "…\n"), emoji);
+
+    // 합치기·줄 수·못 읽은 메일
+    var q10 = PhoneMessage.Build(new[] { G("받은메일함", 12, Enumerable.Range(1, 10).Select(i => Q("가", $"제목{i}", "")).ToArray()) }, 12, 2);
+    Check("v0.7.6 여덟 줄까지, 나머지는 수로", q10.Contains("제목8\n") && !q10.Contains("제목9") && q10.Contains("그 밖 2통\n\n그 밖 2통은 보낸 사람·제목을 읽지 못함: 목록에서 찾지 못함"), q10);
+    var qd1 = PhoneMessage.Build(new[] { G("받은메일함", 3, qInbox.ToArray()), G("9 차단메일 안내", 2, qBlock) }, 14, 1);
+    Check("v0.7.6 보낸 사람까지: 제목 없음·같은 사람 합침", qd1.Contains("<blockquote>범부처통합연구지원시스템 <b>×3</b></blockquote>") && !qd1.Contains("NST") && !qd1.Contains("현황"), qd1);
+    Check("v0.7.6 제목 비면 표시", PhoneMessage.Build(new[] { G("받은메일함", 1, Q("가", "", "")) }, 1, 2).Contains("(제목 없음)\n– 가"));
+
+    // 차단메일 안내에 다른 메일이 섞이면 접지 않음
+    var qMix = PhoneMessage.Build(new[] { G("9 차단메일 안내", 2, qBlock[0], Q("이주무관", "회의 자료 송부", "")) }, 1, 2);
+    Check("v0.7.6 차단메일함에 다른 메일 섞이면 제목 표시", qMix.Contains("회의 자료 송부") && !qMix.Contains("🛡"), qMix);
+
+    Check("v0.7.6 서식 거절만 다시 보냄", Telegram.IsFormatError(Telegram.ParseOk("{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: can't parse entities: Unsupported start tag\"}"))
+        && !Telegram.IsFormatError(Telegram.ParseOk("{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: chat not found\"}")) && !Telegram.IsFormatError(new Telegram.SendResult(true, "")));
 }
 
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략

@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace WebmailNotifier;
 
 /// <summary>
-/// 텔레그램 봇으로 휴대폰에 알림을 보낸다. 메일 수·메일함 이름만 보내고 보낸 사람·제목·본문은 보내지 않는다.
+/// 텔레그램 봇으로 휴대폰에 알림을 보낸다. 기본은 메일 수·메일함 이름만, 설정에서 고른 경우에만 보낸 사람(·제목). 본문은 보내지 않는다.
 /// HttpClient 는 윈도우 시스템 프록시 설정을 그대로 따른다.
 /// </summary>
 public static class Telegram
@@ -93,21 +93,25 @@ public static class Telegram
 
     public sealed record SendResult(bool Ok, string Error);
 
-    public static async Task<SendResult> SendAsync(string token, string chatId, string text)
+    /// <summary>html: text 가 텔레그램 HTML 서식 글인지(PhoneMessage). 서식 때문에 거절되면 서식을 뺀 글로 한 번 더 보낸다.</summary>
+    public static async Task<SendResult> SendAsync(string token, string chatId, string text, bool html = false)
     {
         if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(chatId))
             return new SendResult(false, "봇 토큰 또는 Chat ID가 비어 있습니다.");
         try
         {
-            using var body = new FormUrlEncodedContent(new Dictionary<string, string>
+            var form = new Dictionary<string, string>
             {
                 ["chat_id"] = chatId.Trim(),
                 ["text"] = text,
                 ["disable_web_page_preview"] = "true",
-            });
+            };
+            if (html) form["parse_mode"] = "HTML";
+            using var body = new FormUrlEncodedContent(form);
             using var resp = await Http.PostAsync($"{Api}{token.Trim()}/sendMessage", body);
             var json = await resp.Content.ReadAsStringAsync();
-            return ParseOk(json);
+            var result = ParseOk(json);
+            return html && IsFormatError(result) ? await SendAsync(token, chatId, PhoneMessage.ToPlain(text)) : result;
         }
         catch (Exception ex)
         {
@@ -136,6 +140,9 @@ public static class Telegram
     }
 
     // ── 순수 로직 (단위 테스트 대상) ──
+
+    /// <summary>글 서식(HTML)을 해석하지 못해 거절된 것인지.</summary>
+    public static bool IsFormatError(SendResult r) => !r.Ok && r.Error.Contains("parse entities", StringComparison.OrdinalIgnoreCase);
 
     public static SendResult ParseOk(string json)
     {
@@ -180,36 +187,10 @@ public static class Telegram
         return (null, "개인 대화를 찾지 못했습니다. 봇과의 1:1 대화에서 메시지를 보낸 뒤 다시 누르세요.");
     }
 
+    /// <summary>'메일 수만'(기본값)일 때의 새 메일 알림. 보낸 사람·제목을 넣는 글은 PhoneMessage.</summary>
     public static string NewMailMessage(IReadOnlyList<string> folderHits, IReadOnlyList<string> parts, int inboxUnread) =>
-        NewMailMessage(folderHits, parts, inboxUnread, Array.Empty<MailRow>(), 0);
-
-    /// <summary>
-    /// detail: 0 = 메일 수만, 1 = 보낸 사람(이름)까지, 2 = 보낸 사람 + 제목.
-    /// missing: 보낸 사람·제목을 읽지 못한 메일 수(detail 1·2일 때만 한 줄로 알림), missingWhy: 그 까닭.
-    /// </summary>
-    public static string NewMailMessage(IReadOnlyList<string> folderHits, IReadOnlyList<string> parts, int inboxUnread,
-        IReadOnlyList<MailRow> mails, int detail, int missing = 0, string? missingWhy = null)
-    {
-        var lines = new List<string>
-        {
+        string.Join("\n",
             folderHits.Count > 0 ? $"📬 [{string.Join(", ", folderHits)}] 새 메일" : "📬 새 업무메일",
-        };
-        if (detail > 0 && mails.Count > 0)
-        {
-            foreach (var m in mails)
-                lines.Add(detail >= 2
-                    ? $"• {MailList.NameOnly(m.Sender)}\n   {MailList.Short(m.Subject, 80)}"
-                    : $"• {MailList.NameOnly(m.Sender)}");
-            lines.Add(string.Join(", ", parts));   // v0.7.4: 받은메일함만이어도 몇 통인지 함께
-        }
-        else
-        {
-            lines.Add(string.Join(", ", parts));
-        }
-        if (detail > 0 && missing > 0)
-            lines.Add($"({(mails.Count > 0 ? "그 밖 " : "")}{missing}통은 보낸 사람·제목을 읽지 못함" +
-                      (string.IsNullOrEmpty(missingWhy) ? ")" : $": {missingWhy})"));
-        lines.Add($"받은메일함 안읽음 {inboxUnread}통");
-        return string.Join("\n", lines);
-    }
+            string.Join(", ", parts),
+            $"받은메일함 안읽음 {inboxUnread}통");
 }

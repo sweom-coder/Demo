@@ -925,7 +925,7 @@ public sealed class MainForm : Form
         if (res.NewlyHeld.Count > 0)
             DisconnectLog.Add($"휴대폰 알림 잠깐 미룸(다음 확인에서 보낸 사람·제목을 읽어 보냄): {string.Join(", ", res.NewlyHeld)}" +
                               (_inboxShown ? " — 알리미 창 사용 중" : " — 받은메일함 목록이 아닌 화면"));
-        if (res.Message is not null) SendPhone(res.Message, isStatus: false);
+        if (res.Message is not null) SendPhone(res.Message, isStatus: false, html: res.Html);
     }
 
     // ───────────────────────── v0.6.8: 점검 결과 창 ─────────────────────────
@@ -1624,12 +1624,12 @@ public sealed class MainForm : Form
     }
 
     /// <summary>휴대폰(텔레그램)으로 한 줄 알림. 실패해도 프로그램 동작에는 영향 없음.</summary>
-    private async void SendPhone(string text, bool isStatus)
+    private async void SendPhone(string text, bool isStatus, bool html = false)
     {
         if (!_s.TelegramEnabled || (isStatus && !_s.TelegramStatusAlerts)) return;
         var token = SecretStore.Unprotect(_s.TelegramTokenProtected);
         if (token.Length == 0 || _s.TelegramChatId.Length == 0) return;
-        var r = await Telegram.SendAsync(token, _s.TelegramChatId, text);
+        var r = await Telegram.SendAsync(token, _s.TelegramChatId, text, html);
         _s.LastPhoneError = r.Ok ? "" : $"{DateTime.Now:MM-dd HH:mm} {r.Error}";
         _s.Save();
         UpdateStatus();
