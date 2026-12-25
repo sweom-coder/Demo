@@ -25,6 +25,9 @@ public sealed class MainForm : Form
     private bool _keepAlivePaused;
     private bool _inboxShown;            // 이번 확인에서 받은메일함 목록이 화면에 떠 있었는지
     private bool _rowsMissing;           // 목록은 떠 있는데 메일 줄을 하나도 못 읽음
+    // v0.7.4: 목록을 못 읽어 휴대폰 알림을 잠깐 미뤄 둔 메일함(보낸 사람·제목과 함께 보내려고)
+    private readonly PhoneHold _phoneHold = new();
+    private readonly HashSet<string> _folderTried = new();   // 이번 확인에서 목록 읽기를 시도한 메일함
     private bool _gmailSending;
     private bool _topNavFailed;          // 최상위 페이지가 연결 오류로 안 열린 상태
     private DateTime _lastRecover = DateTime.MinValue;
@@ -512,6 +515,7 @@ public sealed class MainForm : Form
         List<MailRow> rows = new();
         var folderNew = new Dictionary<string, List<MailRow>>();
         var folderDiag = new Dictionary<string, string>();
+        _folderTried.Clear();
         var reloadNote = "";
         try
         {
@@ -757,7 +761,10 @@ public sealed class MainForm : Form
             foreach (var f in _s.Folders)
             {
                 var n = MailAnalyzer.ExtractFolderCount(page, f.Name, _s.RefreshFramePath);
-                if (n is { } c && f.LastCount >= 0 && c > f.LastCount) targets.Add((f, c - f.LastCount));
+                int inc = n is { } c && f.LastCount >= 0 && c > f.LastCount ? c - f.LastCount : 0;
+                // 휴대폰 알림을 미뤄 둔 메일함도 이번에 함께 읽는다(v0.7.4)
+                inc += _phoneHold.Held(f.Name);
+                if (inc > 0) targets.Add((f, inc));
             }
         if (targets.Count == 0) return result;
         foreach (var (f, _) in targets.Skip(MaxFolderVisits)) diag[f.Name] = $"늘었지만 이번엔 건너뜀(한 번에 {MaxFolderVisits}개까지)";
@@ -768,6 +775,7 @@ public sealed class MainForm : Form
         {
             foreach (var (f, inc) in targets.Take(MaxFolderVisits))
             {
+                if (test is null) _folderTried.Add(f.Name);
                 var res = (await JsAsync(core, MailList.BuildOpenFolderJs(f.Name), 10)).Trim('"');
                 if (res == "editing") { DisconnectLog.Add($"메일함 목록 읽기: 작성 중인 글이 있어 '{f.Name}'을 누르지 않음"); diag[f.Name] = "작성 중인 글이 있어 누르지 않음"; break; }
                 if (res != "ok") { DisconnectLog.Add($"메일함 목록 읽기: '{f.Name}' 누르기 실패({res})"); diag[f.Name] = $"메일함 이름 누르기 실패({res})"; continue; }
@@ -859,13 +867,17 @@ public sealed class MainForm : Form
         var inboxRows = _inboxShown ? rows : new List<MailRow>();
         _rowsMissing = _inboxShown && rows.Count == 0;
         var seenSet = new HashSet<string>(_s.SeenMailKeys);
+        int inboxHeld = _phoneHold.Held(PhoneHold.InboxKey);
         var newMails = MailList.FindNew(inboxRows, seenSet, inboxIncrease);
+        // 휴대폰 알림용: 미뤄 둔 받은메일함 메일까지 포함해 찾는다
+        var phoneInboxMails = inboxHeld > 0 ? MailList.FindNew(inboxRows, seenSet, inboxIncrease + inboxHeld) : newMails;
         var unseen = MailList.FindUnseen(inboxRows, seenSet);
         WriteMailLog(unseen);
         QueueGmail(unseen, r.Count);
         if (inboxRows.Count > 0) _s.SeenMailKeys = MailList.Remember(_s.SeenMailKeys, inboxRows);
 
         var prevFolderCounts = _s.Folders.GroupBy(f => f.Name).ToDictionary(g => g.Key, g => g.First().LastCount);
+        var folderInc = new Dictionary<string, int>();
         foreach (var f in _s.Folders)
         {
             var n = MailAnalyzer.ExtractFolderCount(page, f.Name, _s.RefreshFramePath);
@@ -874,13 +886,15 @@ public sealed class MainForm : Form
             {
                 parts.Add($"{f.Name} +{c - f.LastCount}");
                 folderHits.Add(f.Name);
+                folderInc[f.Name] = c - f.LastCount;
                 total += c - f.LastCount;
             }
             f.LastCount = c;
         }
 
+        SendPhoneNewMail(r.Count, inboxIncrease, inboxRows.Count > 0, phoneInboxMails, folderInc, folderNew);
         if (parts.Count == 0) return;
-        // v0.6.8: PC 알림은 메일함을 따로 적고 중요 메일(국회·의원실·국토부·긴급 등)을 앞세워 강조한다. 텔레그램은 예전 그대로.
+        // v0.6.8: PC 알림은 메일함을 따로 적고 중요 메일(국회·의원실·국토부·긴급 등)을 앞세워 강조한다. 텔레그램은 위 SendPhoneNewMail.
         var kws = MailAlert.ParseKeywords(_s.ImportantKeywords);
         var items = newMails.Select(m => MailAlert.Classify(m, "받은메일함", kws, _s.ImportantEnabled)).ToList();
         var impFolders = new List<(string Folder, string Hit, int Inc)>();
@@ -891,11 +905,6 @@ public sealed class MainForm : Form
             if (MailAlert.FolderHit(name, kws, _s.ImportantEnabled) is { } fh)
                 impFolders.Add((name, fh, Math.Max(0, (MailAnalyzer.ExtractFolderCount(page, name, _s.RefreshFramePath) ?? 0) - (prevFolderCounts.TryGetValue(name, out var pc) ? pc : 0))));
         }
-        // 다른 메일함에서 읽은 새 메일은 [메일함] 표시를 붙여 함께 알린다(받은메일함 것 다음에) — 텔레그램용
-        foreach (var name in folderHits)
-            if (folderNew.TryGetValue(name, out var fr))
-                newMails.AddRange(fr.Select(m => m with { Subject = $"[{name}] {m.Subject}" }));
-        if (newMails.Count > 8) newMails = newMails.Take(8).ToList();
         var (title, pcText, important) = MailAlert.BuildPc(items, parts, folderHits, impFolders.Select(x => x.Hit).ToList(), r.Count, _s.PcDetail, total);
         Notify(title, pcText, important ? ToolTipIcon.Warning : ToolTipIcon.Info);
         if (important)
@@ -903,7 +912,20 @@ public sealed class MainForm : Form
             if (_s.ImportantSound) System.Media.SystemSounds.Exclamation.Play();
             if (_s.ImportantPopup) ShowImportantPopup(title, MailAlert.PopupLines(items, impFolders, _s.PcDetail));
         }
-        SendPhone(Telegram.NewMailMessage(folderHits, parts, r.Count, newMails, _s.PhoneDetail), isStatus: false);
+    }
+
+    /// <summary>휴대폰(텔레그램) 새 메일 알림(v0.7.4): 목록을 못 읽은 메일함은 잠깐 미뤘다가 보낸 사람·제목과 함께 보낸다(PhoneHold).</summary>
+    private void SendPhoneNewMail(int inboxUnread, int inboxIncrease, bool inboxRead, List<MailRow> inboxMails,
+        Dictionary<string, int> folderInc, Dictionary<string, List<MailRow>> folderNew)
+    {
+        var folders = _s.Folders.GroupBy(f => f.Name).Select(g => g.Key).Select(n => new PhoneHold.Folder(
+            n, folderInc.TryGetValue(n, out var inc) ? inc : 0, folderNew.ContainsKey(n), _folderTried.Contains(n),
+            folderNew.TryGetValue(n, out var rows) ? rows : new List<MailRow>())).ToList();
+        var res = _phoneHold.Build(DateTime.Now, _s.PhoneDetail, _s.TelegramEnabled, inboxUnread, inboxIncrease, inboxRead, inboxMails, folders);
+        if (res.NewlyHeld.Count > 0)
+            DisconnectLog.Add($"휴대폰 알림 잠깐 미룸(다음 확인에서 보낸 사람·제목을 읽어 보냄): {string.Join(", ", res.NewlyHeld)}" +
+                              (_inboxShown ? " — 알리미 창 사용 중" : " — 받은메일함 목록이 아닌 화면"));
+        if (res.Message is not null) SendPhone(res.Message, isStatus: false, html: res.Html);
     }
 
     // ───────────────────────── v0.6.8: 점검 결과 창 ─────────────────────────
@@ -1426,7 +1448,13 @@ public sealed class MainForm : Form
         _s.InboxAlerts = inboxName is not null && picked.Contains(inboxName);
         var counts = folders.ToDictionary(f => f.Name, f => f.Count);
         _s.Folders = picked.Where(n => n != inboxName)
-            .Select(n => new FolderWatch { Name = n, LastCount = counts.TryGetValue(n, out var c) ? c : -1 })
+            .Select(n => new FolderWatch
+            {
+                Name = n,
+                LastCount = counts.TryGetValue(n, out var c) ? c : -1,
+                // v0.7.4: 다시 골라도 그 메일함에서 이미 본 메일 기록은 이어 간다(새 메일 판별용)
+                SeenKeys = _s.Folders.FirstOrDefault(w => w.Name == n)?.SeenKeys ?? new List<string>(),
+            })
             .ToList();
         _s.Save();
         UpdateStatus();
@@ -1596,12 +1624,12 @@ public sealed class MainForm : Form
     }
 
     /// <summary>휴대폰(텔레그램)으로 한 줄 알림. 실패해도 프로그램 동작에는 영향 없음.</summary>
-    private async void SendPhone(string text, bool isStatus)
+    private async void SendPhone(string text, bool isStatus, bool html = false)
     {
         if (!_s.TelegramEnabled || (isStatus && !_s.TelegramStatusAlerts)) return;
         var token = SecretStore.Unprotect(_s.TelegramTokenProtected);
         if (token.Length == 0 || _s.TelegramChatId.Length == 0) return;
-        var r = await Telegram.SendAsync(token, _s.TelegramChatId, text);
+        var r = await Telegram.SendAsync(token, _s.TelegramChatId, text, html);
         _s.LastPhoneError = r.Ok ? "" : $"{DateTime.Now:MM-dd HH:mm} {r.Error}";
         _s.Save();
         UpdateStatus();
