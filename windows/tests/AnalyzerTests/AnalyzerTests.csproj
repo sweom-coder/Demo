@@ -10,7 +10,17 @@
     <Compile Include="../../WebmailNotifier/AppSettings.cs" />
     <Compile Include="../../WebmailNotifier/Telegram.cs" />
     <Compile Include="../../WebmailNotifier/MailList.cs" />
+    <Compile Include="../../WebmailNotifier/MailLog.cs" />
+    <Compile Include="../../WebmailNotifier/GmailAlert.cs" />
+    <Compile Include="../../WebmailNotifier/DisconnectLog.cs" />
+    <Compile Include="../../WebmailNotifier/LoginAssist.cs" />
+    <Compile Include="../../WebmailNotifier/Updater.cs" />
     <Compile Include="../../WebmailNotifier/RootTrust.cs" />
+    <Compile Include="../../WebmailNotifier/SessionStats.cs" />
+    <Compile Include="../../WebmailNotifier/BioWatch.cs" />
+    <Compile Include="../../WebmailNotifier/MailAlert.cs" />
+    <Compile Include="../../WebmailNotifier/DiagReport.cs" />
+    <Compile Include="../../WebmailNotifier/WindowPlacement.cs" />
     <EmbeddedResource Include="../../WebmailNotifier/Resources/mozilla-roots.pem" />
   </ItemGroup>
 </Project>

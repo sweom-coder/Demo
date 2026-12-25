@@ -1,4 +1,4 @@
-name: Windows EXE
+name: Windows EXE (시험·빌드 확인만)
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -35,20 +35,5 @@ jobs:
         working-directory: windows/WebmailNotifier/out
         run: Get-FileHash WebmailNotifier.exe -Algorithm SHA256 | Format-List
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: WebmailNotifier-exe
-          path: windows/WebmailNotifier/out/WebmailNotifier.exe
-
-      - name: 최신 exe를 windows-builds 브랜치에 올리기(이력 1개만 유지)
-        shell: bash
-        working-directory: windows/WebmailNotifier/out
-        run: |
-          VER=$(grep -oP '<Version>\K[^<]+' ../WebmailNotifier.csproj)
-          sha256sum WebmailNotifier.exe > SHA256.txt
-          git init -q -b windows-builds
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add WebmailNotifier.exe SHA256.txt
-          git commit -q -m "EXE $VER from ${GITHUB_REF_NAME}@${GITHUB_SHA::7}"
-          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" windows-builds
+      # ’26.12.19 사용자 결정: 배포본은 한 가지(비공개 배포 저장소 sweom-coder/mail-notifier-releases 의 Release build)만 쓴다.
+      # 여기서는 시험·빌드 확인만 하고 exe 를 공개 브랜치(windows-builds)에 올리지 않는다.

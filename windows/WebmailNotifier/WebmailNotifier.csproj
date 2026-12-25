@@ -12,7 +12,7 @@
     <RootNamespace>WebmailNotifier</RootNamespace>
     <Product>업무메일 알리미</Product>
     <AssemblyTitle>업무메일 알리미</AssemblyTitle>
-    <Version>0.6.1</Version>
+    <Version>0.7.3</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
     <ApplicationIcon Condition="Exists('app.ico')">app.ico</ApplicationIcon>
@@ -20,6 +20,11 @@
     <!-- WebView2 패키지의 WPF 어셈블리 참조 경고(WinForms 앱에서는 무해) -->
     <NoWarn>$(NoWarn);MSB3277</NoWarn>
   </PropertyGroup>
+
+  <!-- 팀 배포본: 비공개 배포 저장소에서 빌드할 때만 환경변수 UpdateToken(배포 저장소 읽기 전용)이 들어간다 -->
+  <ItemGroup Condition="'$(UpdateToken)' != ''">
+    <AssemblyMetadata Include="UpdateToken" Value="$(UpdateToken)" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
