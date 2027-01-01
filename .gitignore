@@ -2,6 +2,7 @@
 windows/**/bin/
 windows/**/obj/
 windows/**/out/
+windows/**/out-test/
 # Android
 android/.gradle/
 android/**/build/

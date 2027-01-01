@@ -89,15 +89,23 @@ public static class Telegram
         var cert = _lastCert.Length > 0 ? "\n[받은 인증서] " + _lastCert : "";
         return $"텔레그램 서버에 연결하지 못했습니다. {hint}\n\n[상세] {ex.GetType().Name}: {detail}{cert}";
     }
+#if WMN_TEST
+    // 시험 빌드(windows/tests/PhoneE2E)에서만: 가짜 텔레그램 서버로 보낸다. 배포본에는 들어가지 않는다.
+    private static readonly string Api = Environment.GetEnvironmentVariable("WMN_TEST_API") ?? "http://127.0.0.1:9/bot";
+#else
     private const string Api = "https://api.telegram.org/bot";
+#endif
 
-    public sealed record SendResult(bool Ok, string Error);
+    /// <summary>실패 종류(v0.7.7). Network: 연결·서버 문제(다시 보냄), Config: 토큰·Chat ID 문제(설정을 고치면 보냄), Rejected: 글 자체를 거절(다시 보내도 같음).</summary>
+    public enum Fail { None, Network, Config, Rejected }
+
+    public sealed record SendResult(bool Ok, string Error, Fail Kind = Fail.None, int RetryAfterSec = 0);
 
     /// <summary>html: text 가 텔레그램 HTML 서식 글인지(PhoneMessage). 서식 때문에 거절되면 서식을 뺀 글로 한 번 더 보낸다.</summary>
-    public static async Task<SendResult> SendAsync(string token, string chatId, string text, bool html = false)
+    public static async Task<SendResult> SendAsync(string token, string chatId, string text, bool html = false, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(chatId))
-            return new SendResult(false, "봇 토큰 또는 Chat ID가 비어 있습니다.");
+            return new SendResult(false, "봇 토큰 또는 Chat ID가 비어 있습니다.", Fail.Config);
         try
         {
             var form = new Dictionary<string, string>
@@ -108,14 +116,14 @@ public static class Telegram
             };
             if (html) form["parse_mode"] = "HTML";
             using var body = new FormUrlEncodedContent(form);
-            using var resp = await Http.PostAsync($"{Api}{token.Trim()}/sendMessage", body);
-            var json = await resp.Content.ReadAsStringAsync();
+            using var resp = await Http.PostAsync($"{Api}{token.Trim()}/sendMessage", body, ct);
+            var json = await resp.Content.ReadAsStringAsync(ct);
             var result = ParseOk(json);
-            return html && IsFormatError(result) ? await SendAsync(token, chatId, PhoneMessage.ToPlain(text)) : result;
+            return html && IsFormatError(result) ? await SendAsync(token, chatId, PhoneMessage.ToPlain(text), ct: ct) : result;
         }
         catch (Exception ex)
         {
-            return new SendResult(false, DescribeFailure(ex));
+            return new SendResult(false, DescribeFailure(ex), Fail.Network);
         }
     }
 
@@ -152,15 +160,21 @@ public static class Telegram
             var r = doc.RootElement;
             if (r.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True) return new SendResult(true, "");
             var desc = r.TryGetProperty("description", out var d) ? d.GetString() ?? "" : "";
+            int code = r.TryGetProperty("error_code", out var c) && c.TryGetInt32(out var n) ? n : 0;
+            int after = r.TryGetProperty("parameters", out var p) && p.ValueKind == JsonValueKind.Object
+                        && p.TryGetProperty("retry_after", out var ra) && ra.TryGetInt32(out var sec) ? sec : 0;
+            var kind = code is 401 or 403 or 404 || desc.Contains("chat not found", StringComparison.OrdinalIgnoreCase) ? Fail.Config
+                : code is >= 400 and < 500 and not 429 and not 408 ? Fail.Rejected
+                : Fail.Network;
             if (desc.Contains("chat not found", StringComparison.OrdinalIgnoreCase))
                 desc = "Chat ID를 찾을 수 없습니다. 휴대폰에서 봇에게 먼저 /start 를 보냈는지 확인하세요.";
             else if (desc.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
                 desc = "봇 토큰이 올바르지 않습니다.";
-            return new SendResult(false, desc.Length > 0 ? desc : "알 수 없는 오류");
+            return new SendResult(false, desc.Length > 0 ? desc : "알 수 없는 오류", kind, after);
         }
         catch (JsonException)
         {
-            return new SendResult(false, "텔레그램 응답을 해석하지 못했습니다.");
+            return new SendResult(false, "텔레그램 응답을 해석하지 못했습니다.", Fail.Network);   // 기관 프록시의 차단 안내 화면 등
         }
     }
 
@@ -187,9 +201,12 @@ public static class Telegram
         return (null, "개인 대화를 찾지 못했습니다. 봇과의 1:1 대화에서 메시지를 보낸 뒤 다시 누르세요.");
     }
 
-    /// <summary>'메일 수만'(기본값)일 때의 새 메일 알림. 보낸 사람·제목을 넣는 글은 PhoneMessage.</summary>
-    public static string NewMailMessage(IReadOnlyList<string> folderHits, IReadOnlyList<string> parts, int inboxUnread) =>
-        string.Join("\n",
+    /// <summary>
+    /// '메일 수만'(기본값)일 때의 새 메일 알림. 보낸 사람·제목을 넣는 글은 PhoneMessage.
+    /// important: 중요 메일 수(v0.7.7). 어떤 낱말에 걸렸는지는 보낸 사람·제목을 드러낼 수 있어 적지 않는다.
+    /// </summary>
+    public static string NewMailMessage(IReadOnlyList<string> folderHits, IReadOnlyList<string> parts, int inboxUnread, int important = 0) =>
+        (important > 0 ? $"⚠️ 중요 메일 {important}통\n" : "") + string.Join("\n",
             folderHits.Count > 0 ? $"📬 [{string.Join(", ", folderHits)}] 새 메일" : "📬 새 업무메일",
             string.Join(", ", parts),
             $"받은메일함 안읽음 {inboxUnread}통");

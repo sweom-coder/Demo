@@ -788,6 +788,95 @@ Check("세션 만료 (19시)", ss.SessionExpired(new DateTime(2026, 12, 1, 19, 0
         && !Telegram.IsFormatError(Telegram.ParseOk("{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: chat not found\"}")) && !Telegram.IsFormatError(new Telegram.SendResult(true, "")));
 }
 
+// ── v0.7.7: 알림 누락 막기 ──
+{
+    var d0 = new DateTime(2026, 12, 23, 11, 8, 0);   // 수요일
+    // 전송 실패 종류
+    Telegram.SendResult PR(string j) => Telegram.ParseOk(j);
+    Check("v0.7.7 429는 다시 보냄·대기 시간 읽음", PR("{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":90}}") is { Kind: Telegram.Fail.Network, RetryAfterSec: 90 });
+    Check("v0.7.7 5xx·차단 안내 화면은 다시 보냄", PR("{\"ok\":false,\"error_code\":502,\"description\":\"Bad Gateway\"}").Kind == Telegram.Fail.Network && PR("<html>차단</html>").Kind == Telegram.Fail.Network);
+    Check("v0.7.7 토큰·Chat ID·차단은 설정 문제", PR("{\"ok\":false,\"error_code\":401,\"description\":\"Unauthorized\"}").Kind == Telegram.Fail.Config
+        && PR("{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: chat not found\"}").Kind == Telegram.Fail.Config
+        && PR("{\"ok\":false,\"error_code\":403,\"description\":\"Forbidden: bot was blocked by the user\"}").Kind == Telegram.Fail.Config);
+    Check("v0.7.7 글 자체 거절은 버림", PR("{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: message is too long\"}").Kind == Telegram.Fail.Rejected);
+
+    // 보관함
+    PhoneItem PI(DateTime at, string topic = PhoneOutbox.Mail, string text = "<b>새 메일</b>", bool html = true, int detail = 2) => new() { At = at, Topic = topic, Text = text, Html = html, Detail = detail, CountText = "📬 수만" };
+    var box = new List<PhoneItem> { PI(d0.AddDays(-4)), PI(d0.AddHours(-13), PhoneOutbox.Login), PI(d0.AddHours(-13)), PI(d0) };
+    Check("v0.7.7 기한: 새 메일 3일·상태 12시간, 버린 새 메일만 셈", PhoneOutbox.Prune(box, d0) == 1 && box.Count == 2 && box.All(i => i.Topic == PhoneOutbox.Mail));
+    var many = Enumerable.Range(0, 53).Select(i => PI(d0.AddMinutes(i), i == 0 ? PhoneOutbox.Info : PhoneOutbox.Mail)).ToList();
+    Check("v0.7.7 50건 넘으면 오래된 것부터", PhoneOutbox.Prune(many, d0.AddHours(1)) == 2 && many.Count == 50 && many[0].At == d0.AddMinutes(3));
+    Check("v0.7.7 바로 보내면 그대로", PhoneOutbox.Render(PI(d0), d0.AddSeconds(5), 2) == ("<b>새 메일</b>", true));
+    Check("v0.7.7 늦으면 원래 시각", PhoneOutbox.Render(PI(d0), d0.AddMinutes(40), 2).Text == "🕒 11:08 알림 (연결 문제로 늦게 보냄)\n<b>새 메일</b>" && PhoneOutbox.Render(PI(d0), d0.AddDays(1), 2).Text.StartsWith("🕒 12-23 11:08 "));
+    Check("v0.7.7 그 사이 '메일 수만'으로 바꾸면 제목 안 보냄", PhoneOutbox.Render(PI(d0), d0, 0) == ("📬 수만", false) && PhoneOutbox.Render(PI(d0), d0, 1) == ("📬 수만", false));
+    Check("v0.7.7 다시 보내는 간격", PhoneOutbox.Backoff(1, Telegram.Fail.Network).TotalSeconds == 30 && PhoneOutbox.Backoff(9, Telegram.Fail.Network).TotalMinutes == 5
+        && PhoneOutbox.Backoff(1, Telegram.Fail.Network, 90).TotalSeconds == 90 && PhoneOutbox.Backoff(1, Telegram.Fail.Config).TotalMinutes == 30);
+    var rt = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(new AppSettings { PhonePending = { PI(d0) }, OffUntold = true, LastAliveAt = d0 }))!;
+    Check("v0.7.7 보관함은 설정에 저장돼 다시 켜도 남음", rt.PhonePending.Count == 1 && rt.PhonePending[0].Text == "<b>새 메일</b>" && rt.OffUntold && rt.LastAliveAt == d0);
+    Check("v0.7.7 예전 설정에는 빈 보관함", System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"PhoneDetail\":2}")!.PhonePending.Count == 0);
+
+    // 끊긴 까닭
+    Check("v0.7.7 까닭: 12.23 실제 안내(중복 로그인)", PhoneStatus.ReasonFromText("다른 PC 또는 다른 웹브라우저에서 로그인하여 현재 접속은 강제 로그아웃 됩니다.") == PhoneStatus.Duplicate);
+    Check("v0.7.7 까닭: 중복 접속·만료·장시간", PhoneStatus.ReasonFromText("중복 로그인이 감지되었습니다") == PhoneStatus.Duplicate && PhoneStatus.ReasonFromText("세션이 만료되었습니다.") == PhoneStatus.Expired
+        && PhoneStatus.ReasonFromText("장시간 사용하지 않아 로그아웃되었습니다") == PhoneStatus.Expired);
+    Check("v0.7.7 까닭 아닌 안내는 모름", PhoneStatus.ReasonFromText("메일을 보냈습니다.") is null && PhoneStatus.ReasonFromText("비밀번호가 일치하지 않습니다.") is null && PhoneStatus.ReasonFromText("") is null);
+    Check("v0.7.7 로그인 알림에 까닭", PhoneStatus.LoginText(PhoneStatus.Duplicate).Contains("까닭: 다른 PC나 브라우저에서") && PhoneStatus.LoginText(PhoneStatus.Duplicate).Contains("비밀번호를 바꿔") && !PhoneStatus.LoginText(PhoneStatus.Unknown).Contains("비밀번호"));
+
+    // 업무시간 재알림
+    bool Rem(DateTime lost, DateTime now, bool done = false) => PhoneStatus.ShouldRemind(lost, done, now);
+    Check("v0.7.7 재알림: 1시간 뒤 한 번", !Rem(d0, d0.AddMinutes(59)) && Rem(d0, d0.AddMinutes(60)) && !Rem(d0, d0.AddHours(2), true) && !PhoneStatus.ShouldRemind(null, false, d0));
+    var n20 = new DateTime(2026, 12, 23, 20, 5, 0);
+    Check("v0.7.7 재알림: 밤에 끊기면 다음 근무일 9시", !Rem(n20, n20.AddHours(2)) && !Rem(n20, new DateTime(2026, 12, 24, 8, 59, 0)) && Rem(n20, new DateTime(2026, 12, 24, 9, 0, 0)));
+    var fri = new DateTime(2026, 12, 18, 17, 30, 0);
+    Check("v0.7.7 재알림: 주말에는 안 보냄", !Rem(fri, new DateTime(2026, 12, 18, 18, 30, 0)) && !Rem(fri, new DateTime(2026, 12, 19, 10, 0, 0)) && Rem(fri, new DateTime(2026, 12, 21, 9, 0, 0)));
+
+    // 절전
+    var sw1 = new SleepWatch();
+    Check("v0.7.7 절전: 들어갈 때 한 번", sw1.OnSuspend(d0)); sw1.Told(true);
+    sw1.OnResume(d0.AddMinutes(20), false); 
+    Check("v0.7.7 절전: 저절로 잠깐 깼다 다시 자면 안 알림", sw1.Tick(d0.AddMinutes(20.5), false) is null && !sw1.OnSuspend(d0.AddMinutes(21)));
+    sw1.OnResume(d0.AddHours(3), false); sw1.OnResume(d0.AddHours(3), true);
+    Check("v0.7.7 절전: 알렸으면 깨어난 뒤 조용", sw1.Tick(d0.AddHours(3).AddSeconds(30), true) is null);
+    Check("v0.7.7 절전: 다음 절전은 다시 알림", sw1.OnSuspend(d0.AddHours(4)));
+    var sw2 = new SleepWatch();
+    sw2.Tick(d0, true); sw2.OnSuspend(d0.AddSeconds(10)); sw2.Told(false);
+    sw2.OnResume(d0.AddHours(1), true);
+    Check("v0.7.7 절전: 못 알렸으면 깨어난 뒤 멈춘 시간을 한 번", sw2.Tick(d0.AddHours(1), true) == (d0.AddSeconds(10), d0.AddHours(1)) && sw2.Tick(d0.AddHours(1).AddSeconds(30), true) is null);
+    var sw3 = new SleepWatch();
+    sw3.Tick(d0, true);
+    Check("v0.7.7 절전: 신호를 못 받아도 빈 시간으로 알아챔(사용자가 돌아온 뒤)", sw3.Tick(d0.AddHours(2), false) is null && sw3.Tick(d0.AddHours(2).AddSeconds(30), true) == (d0, d0.AddHours(2)));
+    var sw4 = new SleepWatch();
+    sw4.Tick(d0, true); sw4.OnSuspend(d0.AddSeconds(5)); sw4.OnResume(d0.AddMinutes(3), true);
+    Check("v0.7.7 절전: 10분 안 되는 절전은 깨어난 뒤 안 알림", sw4.Tick(d0.AddMinutes(3.5), true) is null && sw4.OnSuspend(d0.AddMinutes(5)));
+    var sw5 = new SleepWatch();   // 깨어남 신호를 못 받은 짧은 절전 뒤에도 다음 절전을 알림
+    sw5.OnSuspend(d0); sw5.Told(true); sw5.Tick(d0.AddMinutes(3), true); sw5.Tick(d0.AddMinutes(3.5), true);
+    Check("v0.7.7 절전: 깨어남 신호가 없어도 멈추지 않음", sw5.OnSuspend(d0.AddMinutes(30)));
+
+    // 휴대폰 중요 메일 ⚠
+    var kw7 = MailAlert.ParseKeywords(MailAlert.DefaultKeywords);
+    MailRow R7(string s, string t) => new(s, t, "2026-12-23 11:00", true);
+    var inb7 = new PhoneMessage.Group("받은메일함", 2, new[] { R7("김대리<k@kotsa.or.kr>", "주간 회의 자료"), R7("박비서<p@assembly.go.kr>", "자료 요청 <드림>") });
+    var mol7 = new PhoneMessage.Group("1 국토부", 1, new[] { R7("이주무관<l@korea.kr>", "협조 요청") });
+    var oth7 = new PhoneMessage.Group("2 업체", 1, new[] { R7("홍길동<h@x.com>", "견적 회신") });
+    var im2 = PhoneMessage.Build(new[] { oth7, inb7, mol7 }, 14, 2, kw7);
+    Check("v0.7.7 휴대폰: 맨 위에 ⚠ 중요 메일 수와 낱말", im2.StartsWith("⚠️ <b>중요 메일 2통</b> (assembly.go.kr, 국토부)\n📬 <b>새 메일 4통</b>"), im2);
+    Check("v0.7.7 휴대폰: 중요한 메일함·메일 먼저, 굵게", im2.IndexOf("자료 요청") < im2.IndexOf("주간 회의") && im2.IndexOf("1 국토부") < im2.IndexOf("2 업체") && im2.Contains("⚠️ <b>자료 요청 &lt;드림&gt;</b>\n– 박비서"), im2);
+    Check("v0.7.7 휴대폰: 중요 메일 없으면 예전과 같음", PhoneMessage.Build(new[] { oth7 }, 3, 2, kw7) == PhoneMessage.Build(new[] { oth7 }, 3, 2));
+    var urg7 = new PhoneMessage.Group("받은메일함", 1, new[] { R7("김대리<k@kotsa.or.kr>", "[긴급] 서버 점검") });
+    var im1 = PhoneMessage.Build(new[] { urg7 }, 3, 1, kw7);
+    Check("v0.7.7 '보낸 사람까지': 제목에서 걸린 낱말은 안 보냄", im1.StartsWith("⚠️ <b>중요 메일 1통</b>\n") && !im1.Contains("긴급") && !im1.Contains("서버"), im1);
+    var many7 = new PhoneMessage.Group("받은메일함", 11, Enumerable.Range(1, 10).Select(i => R7("가", $"일반{i}")).Append(R7("나", "긴급 회신")).ToArray());
+    var im8 = PhoneMessage.Build(new[] { many7, mol7 }, 20, 2, kw7);
+    Check("v0.7.7 휴대폰: 여덟 줄 제한에도 중요 메일은 모두 나옴", im8.Contains("긴급 회신") && im8.Contains("협조 요청") && im8.Contains("일반6") && !im8.Contains("일반7") && im8.Contains("그 밖 4통"), im8);
+    Check("v0.7.7 휴대폰: 못 읽어도 메일함 이름이 중요하면 표시", PhoneMessage.Build(new[] { new PhoneMessage.Group("1 국토부", 2, Array.Empty<MailRow>(), "못 읽음") }, 3, 2, kw7).StartsWith("⚠️ <b>중요 메일 2통</b> (국토부)"));
+    Check("v0.7.7 휴대폰: 차단메일 안내는 중요로 안 봄", PhoneMessage.ImportantCount(new PhoneMessage.Group("9 차단메일 안내", 1, new[] { R7("국회", "[차단메일] 국회 안내") }), kw7) == 0);
+    var cnt7 = new PhoneHold().Build(d0, 0, true, 14, 2, true, inb7.Mails, new[] { new PhoneHold.Folder("2 업체", 1, true, false, oth7.Mails) }, kw7);
+    Check("v0.7.7 '메일 수만': ⚠ 통수만, 보낸 사람·제목·낱말 없음", cnt7.Message == "⚠️ 중요 메일 1통\n📬 [2 업체] 새 메일\n받은메일함 +2, 2 업체 +1\n받은메일함 안읽음 14통" && !cnt7.Html, cnt7.Message ?? "");
+    var det7 = new PhoneHold().Build(d0, 2, true, 14, 2, true, inb7.Mails, Array.Empty<PhoneHold.Folder>(), kw7);
+    Check("v0.7.7 보관용 '메일 수만' 글도 함께 만듦", det7.Html && det7.CountText.StartsWith("⚠️ 중요 메일 1통\n📬 새 업무메일\n") && !det7.CountText.Contains("박비서"));
+    Check("v0.7.7 중요 메일 강조를 끄면 ⚠ 없음", !new PhoneHold().Build(d0, 2, true, 14, 2, true, inb7.Mails, Array.Empty<PhoneHold.Folder>()).Message!.Contains("⚠"));
+}
+
 // 10. 도메인 비교는 WebViewSetup(WinForms 의존)에 있어 여기선 생략
 Console.WriteLine($"\n결과: {pass} 통과, {fail} 실패");
 return fail == 0 ? 0 : 1;
