@@ -38,7 +38,11 @@ jobs:
       # 시험 전용 빌드(WMN_TEST: 가짜 텔레그램 서버로 보냄)로 종료·절전·보관 후 재전송을 실제 창에서 시험
       - name: 휴대폰 알림 실제 창 시험용 빌드
         working-directory: windows/WebmailNotifier
-        run: dotnet publish -c Release -r win-x64 --self-contained true "-p:DefineConstants=WMN_TEST" -o out-test
+        # 배포본과 같은 방식(exe 하나, 압축)으로 묶어, 묶음이 실제로 켜지는지도 함께 본다
+        run: >
+          dotnet publish -c Release -r win-x64 --self-contained true "-p:DefineConstants=WMN_TEST"
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out-test
 
       - name: 휴대폰 알림 실제 창 시험
         env:
