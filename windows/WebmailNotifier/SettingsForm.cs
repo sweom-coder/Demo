@@ -29,7 +29,7 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _tgEnabled = new() { Text = "새 메일이 오면 텔레그램으로도 알림", AutoSize = true };
     private readonly TextBox _tgToken = new() { Width = 330, UseSystemPasswordChar = true, PlaceholderText = "BotFather가 알려준 봇 토큰" };
     private readonly TextBox _tgChat = new() { Width = 160, PlaceholderText = "[찾기]로 자동 입력" };
-    private readonly CheckBox _tgStatus = new() { Text = "로그인 필요·자동 로그아웃도 휴대폰으로 알림", AutoSize = true };
+    private readonly CheckBox _tgStatus = new() { Text = "로그인 필요·알리미 꺼짐·PC 절전도 휴대폰으로 알림", AutoSize = true };
     private readonly ComboBox _tgDetail = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
     private readonly CheckBox _pcDetail = new() { Text = "PC 알림에 보낸 사람·제목 표시 (PC 밖으로 나가지 않음)", AutoSize = true };
 
@@ -466,7 +466,7 @@ public sealed class SettingsForm : Form
         return k?.GetValue(RunName) is string;
     }
 
-    private static void SetAutoStart(bool on)
+    internal static void SetAutoStart(bool on)
     {
         using var k = Registry.CurrentUser.CreateSubKey(RunKey);
         if (on) k.SetValue(RunName, $"\"{Environment.ProcessPath}\" --tray");

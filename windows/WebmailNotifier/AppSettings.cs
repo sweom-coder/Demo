@@ -115,6 +115,22 @@ public sealed class AppSettings
     /// <summary>이미 본 메일 줄(날짜|보낸 사람|제목) — 새로 온 메일 판별용, 최근 300개.</summary>
     public List<string> SeenMailKeys { get; set; } = new();
     public string LastPhoneError { get; set; } = "";
+
+    // ── 알림 누락 막기 (v0.7.7) ──
+    /// <summary>아직 휴대폰으로 보내지 못한 알림(보관함, PhoneOutbox).</summary>
+    public List<PhoneItem> PhonePending { get; set; } = new();
+    /// <summary>끝내 보내지 못하고 버린 새 메일 알림 수(다음에 연결되면 알림).</summary>
+    public int PhoneLost { get; set; }
+    /// <summary>알리미가 마지막으로 살아 있던 때(5분마다 저장).</summary>
+    public DateTime? LastAliveAt { get; set; }
+    /// <summary>꺼진 것을 휴대폰으로 아직 알리지 못했는지(실행 중에는 true, 꺼짐 알림을 보내면 false).</summary>
+    public bool OffUntold { get; set; }
+    /// <summary>로그인이 끊겨 알린 때와 까닭, 업무시간 재알림을 했는지.</summary>
+    public DateTime? LoginLostAt { get; set; }
+    public string LoginLostReason { get; set; } = "";
+    public bool LoginReminded { get; set; }
+    /// <summary>윈도우 시작 때 자동 실행할지 이미 물었는지.</summary>
+    public bool AutoStartAsked { get; set; }
     /// <summary>연결 끊김 알림을 이미 보냈는지(다시 연결되면 해제).</summary>
     public bool DisconnectNotified { get; set; }
 

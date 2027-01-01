@@ -18,7 +18,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
       - name: 메일 수 판독 테스트
         working-directory: windows/tests/AnalyzerTests
@@ -34,6 +34,20 @@ jobs:
       - name: 해시
         working-directory: windows/WebmailNotifier/out
         run: Get-FileHash WebmailNotifier.exe -Algorithm SHA256 | Format-List
+
+      # 시험 전용 빌드(WMN_TEST: 가짜 텔레그램 서버로 보냄)로 종료·절전·보관 후 재전송을 실제 창에서 시험
+      - name: 휴대폰 알림 실제 창 시험용 빌드
+        working-directory: windows/WebmailNotifier
+        # 배포본과 같은 방식(exe 하나, 압축)으로 묶어, 묶음이 실제로 켜지는지도 함께 본다
+        run: >
+          dotnet publish -c Release -r win-x64 --self-contained true "-p:DefineConstants=WMN_TEST"
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out-test
+
+      - name: 휴대폰 알림 실제 창 시험
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python windows/tests/PhoneE2E/run.py windows/WebmailNotifier/out-test/WebmailNotifier.exe
 
       # ’26.12.19 사용자 결정: 배포본은 한 가지(비공개 배포 저장소 sweom-coder/mail-notifier-releases 의 Release build)만 쓴다.
       # 여기서는 시험·빌드 확인만 하고 exe 를 공개 브랜치(windows-builds)에 올리지 않는다.

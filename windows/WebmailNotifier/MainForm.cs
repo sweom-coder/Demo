@@ -9,7 +9,7 @@ namespace WebmailNotifier;
 /// 그래서 이 창은 로그인한 웹메일 화면을 계속 띄워 둔 채(트레이로 숨겨도 유지),
 /// 안읽은 메일 수가 표시되는 '하위 프레임'만 새로고침해서 숫자를 읽는다. 최상위는 절대 이동시키지 않는다.
 /// </summary>
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private readonly AppSettings _s = AppSettings.Load();
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
@@ -19,7 +19,7 @@ public sealed class MainForm : Form
     private readonly bool _startHidden;
 
     private CoreWebView2Environment? _env;
-    private bool _initStarted, _checking, _exiting, _readyToClose, _loggingOut, _prevPwVisible, _trayTipShown;
+    private bool _initStarted, _checking, _exiting, _readyToClose, _loggingOut, _prevPwVisible, _trayTipShown, _initDone;
     private DateTime _lastAttempt = DateTime.MinValue;
     private DateTime _lastKeepAlive = DateTime.MinValue;
     private bool _keepAlivePaused;
@@ -128,16 +128,12 @@ public sealed class MainForm : Form
             ShowInTaskbar = true;
             Opacity = 1;
         };
+        VisibleChanged += (_, _) => { if (Visible && IsHandleCreated) BeginInvoke(AskAutoStartOnce); };
         FormClosing += OnFormClosing;
-        Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) =>
-        {
-            if (e.Mode != Microsoft.Win32.PowerModes.Resume) return;
-            _lastAttempt = DateTime.Now - TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)) + TimeSpan.FromSeconds(30);
-            _lastRecover = DateTime.MinValue; // 깨어나면 30초 안에 연결 상태 확인
-        };
+        // 절전·깨어남·윈도우 종료 신호는 WndProc(MainForm.Phone.cs)에서 받는다(v0.7.7)
         System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += (_, e) =>
         {
-            if (e.IsAvailable && IsHandleCreated) BeginInvoke(() => { _lastRecover = DateTime.MinValue; TryRecover(); });
+            if (e.IsAvailable && IsHandleCreated) BeginInvoke(() => { _lastRecover = DateTime.MinValue; TryRecover(); _ = FlushPhoneAsync(force: true); });
         };
         UpdateStatus();
     }
@@ -227,6 +223,7 @@ public sealed class MainForm : Form
         if (!string.IsNullOrWhiteSpace(_s.HomeUrl)) core.Navigate(_s.HomeUrl);
 
         _timer.Start();
+        ReportGapAtStart();
         UserIdle.PreventSleep(_s.PreventSleep);
         SettingsForm.RefreshAutoStartPath();
         // 이전 버전의 메일함 선택 창에서 잘못 고를 수 있었던 항목(상단 메뉴·메일 목록 글자) 정리
@@ -234,6 +231,8 @@ public sealed class MainForm : Form
         if (_s.LoadProblem.Length > 0)
             MessageBox.Show(this, _s.LoadProblem, "설정 파일", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         UpdateStatus();
+        _initDone = true;
+        AskAutoStartOnce();
     }
 
     /// <summary>
@@ -253,7 +252,8 @@ public sealed class MainForm : Form
                     RecordSessionEnd(SessionStats.Engine);
                     _s.Save();
                     DisconnectLog.Add("브라우저 엔진이 종료돼 알리미를 다시 시작합니다(다시 로그인 필요)");
-                    SendPhone("🔒 업무메일 알리미: 브라우저 엔진이 멈춰 알리미를 다시 시작했습니다.\nPC에서 다시 로그인해 주세요.", isStatus: true);
+                    SendPhone("🔒 업무메일 알리미: 브라우저 엔진이 멈춰 알리미를 다시 시작했습니다.\nPC에서 다시 로그인해 주세요.", PhoneOutbox.Login);
+                    MarkLoginLost(PhoneStatus.Stuck);
                     RestartApp();
                     break;
                 case CoreWebView2ProcessFailedKind.RenderProcessExited:
@@ -261,7 +261,8 @@ public sealed class MainForm : Form
                     RecordSessionEnd(SessionStats.Engine);
                     try { _web.CoreWebView2?.Reload(); } catch (Exception ex) { DisconnectLog.Add("다시 불러오기 실패: " + ex.Message); }
                     Notify("다시 로그인해 주세요", "웹메일 화면이 멈춰 다시 불러왔습니다. 업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
-                    SendPhone("🔒 업무메일 알리미: 웹메일 화면이 멈춰 다시 불러왔습니다.\nPC에서 다시 로그인해 주세요.", isStatus: true);
+                    SendPhone("🔒 업무메일 알리미: 웹메일 화면이 멈춰 다시 불러왔습니다.\nPC에서 다시 로그인해 주세요.", PhoneOutbox.Login);
+                    MarkLoginLost(PhoneStatus.Stuck);   // 이어서 뜨는 '로그인 필요' 알림을 겹쳐 보내지 않음
                     break;
                 default:
                     // 프레임·보조 프로세스 오류는 다음 확인의 자동 복구에 맡긴다
@@ -281,6 +282,7 @@ public sealed class MainForm : Form
         }
         catch (Exception ex) { DisconnectLog.Add("다시 시작 실패: " + ex.Message); return; }
         _exiting = true;
+        _restarting = true;
         _readyToClose = true;   // 엔진이 죽어 로그아웃 버튼을 누를 수 없음
         Close();
     }
@@ -350,7 +352,7 @@ public sealed class MainForm : Form
                 if (_prevPwVisible && !pwVisible)
                 {
                     _s.LoginAt = DateTime.Now;
-                    _s.SessionNotified = false;
+                    ClearLoginLost();
                     _s.Save();
                     SetTrayIcon(_s.LastCount);
                     UpdateStatus();
@@ -458,8 +460,9 @@ public sealed class MainForm : Form
         TryRecover();
         if (Updater.Token is not null && (_s.LastUpdateCheck is not { } lu || DateTime.Now - lu > TimeSpan.FromHours(20)))
             _ = CheckUpdateAsync(manual: false);
-        if (_checking || _loggingOut) return;
         var now = DateTime.Now;
+        PhoneTick(now);
+        if (_checking || _loggingOut) return;
         if (_s.SessionExpired(now))
         {
             _ = ExpireSessionAsync();
@@ -582,7 +585,7 @@ public sealed class MainForm : Form
             if (_errorStreak >= 3 && !_s.DisconnectNotified && !manual && _topNavFailed)
             {
                 Notify("웹메일 연결 끊김", "웹메일에 연결하지 못하고 있습니다. 인터넷 연결을 확인해 주세요.", ToolTipIcon.Warning);
-                SendPhone("⚠️ 업무메일 알리미: 웹메일 연결이 끊겼습니다.\n그동안 새 메일 알림이 오지 않습니다. PC의 인터넷 연결을 확인해 주세요.", isStatus: true);
+                SendPhone("⚠️ 업무메일 알리미: 웹메일 연결이 끊겼습니다.\n그동안 새 메일 알림이 오지 않습니다. PC의 인터넷 연결을 확인해 주세요.", PhoneOutbox.Net);
                 _s.DisconnectNotified = true;
             }
         }
@@ -596,7 +599,12 @@ public sealed class MainForm : Form
             if (_s.DisconnectNotified)
             {
                 _s.DisconnectNotified = false;
-                SendPhone("✅ 업무메일 알리미: 웹메일에 다시 연결됐습니다.", isStatus: true);
+                // 끊겼다는 알림이 아직 못 나갔으면 한 통으로 합친다
+                int unsent = DropPending(PhoneOutbox.Net);
+                // 로그인 화면으로 돌아온 것이면 '다시 연결됨' 대신 아래의 '로그인 필요' 알림만 보낸다
+                if (r.Status != CheckStatus.LoginRequired) SendPhone(unsent > 0 && _errorSince > DateTime.MinValue
+                    ? $"✅ 업무메일 알리미: {PhoneStatus.When(_errorSince, DateTime.Now)}부터 끊겼던 웹메일에 다시 연결됐습니다.\n그동안 새 메일 알림이 멈춰 있었습니다."
+                    : "✅ 업무메일 알리미: 웹메일에 다시 연결됐습니다.", PhoneOutbox.Net);
             }
         }
 
@@ -606,7 +614,7 @@ public sealed class MainForm : Form
         {
             case CheckStatus.Ok:
                 _lastOkAt = DateTime.Now;
-                _s.SessionNotified = false;
+                ClearLoginLost(now);
                 _s.LoginAt ??= DateTime.Now;
                 NotifyNewMail(r, page!, rows, folderNew);
                 SetTrayIcon(r.Count);
@@ -614,12 +622,9 @@ public sealed class MainForm : Form
             case CheckStatus.LoginRequired:
                 RecordSessionEnd(SessionStats.Server);
                 SetTrayIcon(-1, warn: true);
-                if (!manual && !_s.SessionNotified)
-                {
-                    Notify("로그인이 필요합니다", "업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
-                    SendPhone("🔒 업무메일 로그인이 필요합니다.\n세션이 끊겼습니다. PC에서 다시 로그인해 주세요.", isStatus: true);
-                    _s.SessionNotified = true;
-                }
+                _loginNeeded = true;
+                if (!manual && !_s.SessionNotified) AlertLoginNeeded(DropReason());
+                else if (_s.SessionNotified && _s.LoginLostAt is null) _s.LoginLostAt = DateTime.Now;   // v0.7.6 이전 기록: 재알림 기준만 잡음
                 break;
         }
         _s.Save();
@@ -696,7 +701,7 @@ public sealed class MainForm : Form
                 var sent = new HashSet<string>(batch.Select(b => b.Id));
                 _s.GmailPending = _s.GmailPending.Where(p => !sent.Contains(p.Id)).ToList();
                 _s.GmailFailStreak = 0;
-                SendPhone($"⚠️ 업무메일 알리미: Gmail 알림을 보내지 못했습니다({batch.Count}통 분). PC의 [설정] → Gmail 알림을 확인해 주세요.", isStatus: true);
+                SendPhone($"⚠️ 업무메일 알리미: Gmail 알림을 보내지 못했습니다({batch.Count}통 분). PC의 [설정] → Gmail 알림을 확인해 주세요.");
             }
         }
         _s.Save();
@@ -735,9 +740,10 @@ public sealed class MainForm : Form
                 RecordSessionEnd(SessionStats.Stuck);
                 try { core.Navigate(_s.HomeUrl); } catch (Exception ex) { DisconnectLog.Add("다시 접속 실패: " + ex.Message); }
                 Notify("다시 로그인해 주세요", "웹메일 화면이 멈춰 다시 접속했습니다. 업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
-                SendPhone("🔒 업무메일 알리미: 웹메일 화면이 멈춰 다시 접속했습니다.\nPC에서 다시 로그인해 주세요. 그동안 새 메일 알림이 오지 않습니다.", isStatus: true);
+                var lost = _dropHint?.Reason ?? PhoneStatus.Stuck;   // 안내창으로 까닭을 알고 있으면 그것을 적는다
+                SendPhone(PhoneStatus.LoginText(lost), PhoneOutbox.Login);
                 _s.DisconnectNotified = true;
-                _s.SessionNotified = true;   // 이어서 뜨는 '로그인 필요' 알림을 겹쳐 보내지 않음
+                MarkLoginLost(lost);   // 이어서 뜨는 '로그인 필요' 알림을 겹쳐 보내지 않음
                 break;
         }
         if (step != Recovery.Step.None && !manual)
@@ -921,11 +927,13 @@ public sealed class MainForm : Form
         var folders = _s.Folders.GroupBy(f => f.Name).Select(g => g.Key).Select(n => new PhoneHold.Folder(
             n, folderInc.TryGetValue(n, out var inc) ? inc : 0, folderNew.ContainsKey(n), _folderTried.Contains(n),
             folderNew.TryGetValue(n, out var rows) ? rows : new List<MailRow>())).ToList();
-        var res = _phoneHold.Build(DateTime.Now, _s.PhoneDetail, _s.TelegramEnabled, inboxUnread, inboxIncrease, inboxRead, inboxMails, folders);
+        var res = _phoneHold.Build(DateTime.Now, _s.PhoneDetail, _s.TelegramEnabled, inboxUnread, inboxIncrease, inboxRead, inboxMails, folders,
+            _s.ImportantEnabled ? MailAlert.ParseKeywords(_s.ImportantKeywords) : null);
         if (res.NewlyHeld.Count > 0)
             DisconnectLog.Add($"휴대폰 알림 잠깐 미룸(다음 확인에서 보낸 사람·제목을 읽어 보냄): {string.Join(", ", res.NewlyHeld)}" +
                               (_inboxShown ? " — 알리미 창 사용 중" : " — 받은메일함 목록이 아닌 화면"));
-        if (res.Message is not null) SendPhone(res.Message, isStatus: false, html: res.Html);
+        if (res.Message is not null)
+            Enqueue(new PhoneItem { At = DateTime.Now, Topic = PhoneOutbox.Mail, Text = res.Message, Html = res.Html, Detail = _s.PhoneDetail, CountText = res.CountText });
     }
 
     // ───────────────────────── v0.6.8: 점검 결과 창 ─────────────────────────
@@ -969,6 +977,7 @@ public sealed class MainForm : Form
             LastDialog = _lastDialog,
             RecentLog = DisconnectLog.ReadRecent(6).Split('\n').Select(x => x.TrimEnd('\r')).Where(x => x.Length > 0).ToList(),
             Phone = !_s.TelegramEnabled ? "꺼짐" : (_s.PhoneDetail switch { 0 => "켜짐(메일 수만)", 1 => "켜짐(보낸 사람까지)", _ => "켜짐(보낸 사람+제목)" }) +
+                    (_s.PhonePending.Count > 0 ? $" · 다시 보낼 알림 {_s.PhonePending.Count}건" : "") +
                     (_s.LastPhoneError.Length > 0 ? " · 마지막 실패 " + _s.LastPhoneError : ""),
             Gmail = _s.GmailAlertEnabled ? (_s.LastGmailError.Length == 0 ? "켜짐" : "실패 " + _s.LastGmailError) : "꺼짐",
             MailLog = _s.MailLogEnabled ? (_s.LastMailLogError.Length == 0 ? "켜짐" : "실패 " + _s.LastMailLogError) : "꺼짐",
@@ -1080,6 +1089,7 @@ public sealed class MainForm : Form
         if (_loggingOut) { e.Accept(); return; }
         var kind = e.Kind;
         var msg = (e.Message ?? "").Trim();
+        if (kind == CoreWebView2ScriptDialogKind.Alert) NoteDialogReason(msg);
         bool related = SessionDialogRe.IsMatch(msg);
         var shown = msg.Length == 0 ? "(글자 없음)" : related ? MailList.Short(Regex.Replace(msg, @"\s+", " "), 120) : $"(업무 내용일 수 있어 생략, {msg.Length}자)";
         _lastDialog = $"{DateTime.Now:MM-dd HH:mm} {KindName(kind)}창: {shown}";
@@ -1225,12 +1235,7 @@ public sealed class MainForm : Form
         RecordSessionEnd(SessionStats.Server);
         try { core.Navigate(_s.HomeUrl); } catch (Exception ex) { DisconnectLog.Add("다시 접속 실패: " + ex.Message); }
         _errorStreak = 0;
-        if (!manual && !_s.SessionNotified)
-        {
-            Notify("로그인이 필요합니다", "웹메일 세션이 끊겨 로그인 화면으로 돌아왔습니다. 업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
-            SendPhone("🔒 업무메일 세션이 끊겼습니다.\nPC에서 다시 로그인해 주세요.", isStatus: true);
-            _s.SessionNotified = true;
-        }
+        if (!manual && !_s.SessionNotified) AlertLoginNeeded(DropReason(snip));
         if (!manual) _lastAttempt = DateTime.Now - TimeSpan.FromMinutes(Math.Max(1, _s.IntervalMin)) + TimeSpan.FromSeconds(30);
     }
 
@@ -1329,6 +1334,7 @@ public sealed class MainForm : Form
         _loginFilled = false;
         _bioPicked = false;
         _bio.Reset();
+        _dropHint = null;
         _s.LoginAt = null;
         _s.Save();
         _loggingOut = false;
@@ -1345,8 +1351,8 @@ public sealed class MainForm : Form
         {
             Notify("다시 로그인해 주세요",
                 $"보안을 위해 로그인 후 {_s.MaxSessionHours}시간이 지나 자동 로그아웃했습니다.", ToolTipIcon.Warning);
-            SendPhone($"🔒 보안을 위해 로그인 후 {_s.MaxSessionHours}시간이 지나 업무메일에서 자동 로그아웃했습니다.", isStatus: true);
-            _s.SessionNotified = true;
+            SendPhone($"🔒 보안을 위해 로그인 후 {_s.MaxSessionHours}시간이 지나 업무메일에서 자동 로그아웃했습니다.\n다시 로그인할 때까지 새 메일 알림이 오지 않습니다. PC에서 로그인해 주세요.", PhoneOutbox.Login);
+            MarkLoginLost($"로그인 후 {_s.MaxSessionHours}시간이 지나 자동 로그아웃함");
         }
         _s.LastStatus = "최대 로그인 유지시간이 지나 로그아웃됨";
         _s.Save();
@@ -1359,7 +1365,8 @@ public sealed class MainForm : Form
         RecordSessionEnd(SessionStats.Manual);
         await LogoutAsync(goHome: true);
         _s.LastCount = -1;
-        _s.SessionNotified = false;
+        ClearLoginLost();
+        _loggedOutByUser = true;
         _s.LastStatus = "로그아웃함";
         _s.Save();
         SetTrayIcon(-1);
@@ -1476,6 +1483,7 @@ public sealed class MainForm : Form
             if (_s.HomeUrl != oldHome && !string.IsNullOrWhiteSpace(_s.HomeUrl)) _web.CoreWebView2?.Navigate(_s.HomeUrl);
             UserIdle.PreventSleep(_s.PreventSleep);
             UpdateStatus();
+            _ = FlushPhoneAsync(force: true);   // 텔레그램 설정을 고쳤으면 보관한 알림을 바로 보낸다
         }
     }
 
@@ -1491,14 +1499,25 @@ public sealed class MainForm : Form
             return;
         }
 
-        // 종료할 때는 웹메일을 정상 로그아웃시키고 닫는다 (윈도우 종료 중이면 생략)
-        if (!_readyToClose && _web.CoreWebView2 is not null && e.CloseReason != CloseReason.WindowsShutDown)
+        // 윈도우 종료: 아직 확정이 아니다(다른 프로그램이 막으면 취소됨). 확정되면 OnSessionEnding 에서 알리고 정리한다.
+        // v0.7.6까지는 여기서 확인을 멈춰, 종료가 취소되면 알리미가 켜진 채로 알림만 멈췄다.
+        if (e.CloseReason == CloseReason.WindowsShutDown) return;
+
+        // 종료할 때는 웹메일을 정상 로그아웃시키고 닫는다. 업데이트·자동 다시 시작은 '꺼짐'으로 알리지 않는다.
+        if (!_readyToClose && !_restarting) StartOffNotice(PhoneStatus.Off.UserExit, 8000);
+        if (!_readyToClose && _web.CoreWebView2 is not null)
         {
             e.Cancel = true;
             _ = CloseAfterLogoutAsync();
             return;
         }
 
+        MarkOff(!_restarting && _offTask is not null && WaitResult(_offTask, 3000));
+        StopAndHideTray();
+    }
+
+    private void StopAndHideTray()
+    {
         _timer.Stop();
         _bioTimer.Stop();
         UserIdle.PreventSleep(false);
@@ -1510,6 +1529,7 @@ public sealed class MainForm : Form
     {
         Hide();
         try { await LogoutAsync(goHome: false); } catch { /* 무시 */ }
+        if (_offTask is not null) try { await _offTask; } catch { /* 못 보냈으면 다시 켤 때 알린다 */ }
         _readyToClose = true;
         Close();
     }
@@ -1611,8 +1631,11 @@ public sealed class MainForm : Form
         }
     }
 
+    private bool _restarting;   // 업데이트·자동 다시 시작으로 닫는 중(꺼짐 알림 안 함)
+
     public void ExitForUpgrade()
     {
+        _restarting = true;
         _exiting = true;
         Close();
     }
@@ -1623,16 +1646,13 @@ public sealed class MainForm : Form
         Close();
     }
 
-    /// <summary>휴대폰(텔레그램)으로 한 줄 알림. 실패해도 프로그램 동작에는 영향 없음.</summary>
-    private async void SendPhone(string text, bool isStatus, bool html = false)
+    /// <summary>로그인이 필요하다고 까닭과 함께 PC·휴대폰으로 알린다(v0.7.7).</summary>
+    private void AlertLoginNeeded(string reason)
     {
-        if (!_s.TelegramEnabled || (isStatus && !_s.TelegramStatusAlerts)) return;
-        var token = SecretStore.Unprotect(_s.TelegramTokenProtected);
-        if (token.Length == 0 || _s.TelegramChatId.Length == 0) return;
-        var r = await Telegram.SendAsync(token, _s.TelegramChatId, text, html);
-        _s.LastPhoneError = r.Ok ? "" : $"{DateTime.Now:MM-dd HH:mm} {r.Error}";
-        _s.Save();
-        UpdateStatus();
+        DisconnectLog.Add("로그인 필요 알림: " + reason);
+        Notify("로그인이 필요합니다", $"까닭: {reason}\n업무메일 알리미를 열어 다시 로그인해 주세요.", ToolTipIcon.Warning);
+        SendPhone(PhoneStatus.LoginText(reason), PhoneOutbox.Login);
+        MarkLoginLost(reason);
     }
 
     private void Notify(string title, string text, ToolTipIcon icon)
@@ -1672,7 +1692,9 @@ public sealed class MainForm : Form
             ? "Gmail 알림 켜짐" + (_s.GmailPending.Count > 0 ? $"(대기 {_s.GmailPending.Count}통)" : "")
             : "Gmail 알림 실패: " + _s.LastGmailError);
         if (_s.MailLogEnabled) parts.Add(_s.LastMailLogError.Length == 0 ? "메일 기록 켜짐" : "메일 기록 실패: " + _s.LastMailLogError);
-        if (_s.TelegramEnabled) parts.Add(_s.LastPhoneError.Length == 0 ? "휴대폰 알림 켜짐" : "휴대폰 알림 실패: " + _s.LastPhoneError);
+        if (_s.TelegramEnabled) parts.Add(_s.PhonePending.Count > 0 && _phoneFailStreak > 0
+            ? $"휴대폰 알림 {_s.PhonePending.Count}건 보관 중(연결되면 보냄): " + _s.LastPhoneError.Split('\n')[0]
+            : _s.LastPhoneError.Length == 0 ? "휴대폰 알림 켜짐" : "휴대폰 알림 실패: " + _s.LastPhoneError);
         _status.Text = string.Join("   |   ", parts);
     }
 }

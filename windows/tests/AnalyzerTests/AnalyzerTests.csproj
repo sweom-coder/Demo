@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
@@ -11,6 +11,9 @@
     <Compile Include="../../WebmailNotifier/Telegram.cs" />
     <Compile Include="../../WebmailNotifier/PhoneHold.cs" />
     <Compile Include="../../WebmailNotifier/PhoneMessage.cs" />
+    <Compile Include="../../WebmailNotifier/PhoneOutbox.cs" />
+    <Compile Include="../../WebmailNotifier/PhoneStatus.cs" />
+    <Compile Include="../../WebmailNotifier/SleepWatch.cs" />
     <Compile Include="../../WebmailNotifier/MailList.cs" />
     <Compile Include="../../WebmailNotifier/MailLog.cs" />
     <Compile Include="../../WebmailNotifier/GmailAlert.cs" />

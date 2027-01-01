@@ -19,11 +19,12 @@ public sealed class PhoneHold
     /// <summary>이번 확인의 메일함 하나. Read: 목록을 읽음(Rows = 새 메일 줄), Tried: 읽으려 했으나 실패.</summary>
     public sealed record Folder(string Name, int Increase, bool Read, bool Tried, IReadOnlyList<MailRow> Rows);
 
-    /// <summary>Message: 보낼 텔레그램 글(없으면 null). Html: 텔레그램 HTML 서식을 쓴 글인지. NewlyHeld: 이번에 미룬 메일함.</summary>
-    public sealed record Result(string? Message, bool Html, List<string> NewlyHeld);
+    /// <summary>Message: 보낼 텔레그램 글(없으면 null). Html: 텔레그램 HTML 서식을 쓴 글인지. NewlyHeld: 이번에 미룬 메일함. CountText: 같은 알림의 '메일 수만' 글(v0.7.7).</summary>
+    public sealed record Result(string? Message, bool Html, List<string> NewlyHeld, string CountText = "");
 
     public Result Build(DateTime now, int detail, bool telegramOn, int inboxUnread,
-        int inboxIncrease, bool inboxRead, IReadOnlyList<MailRow> inboxMails, IEnumerable<Folder> folders)
+        int inboxIncrease, bool inboxRead, IReadOnlyList<MailRow> inboxMails, IEnumerable<Folder> folders,
+        IReadOnlyList<string>? keywords = null)
     {
         bool canHold = detail > 0 && telegramOn;
         var parts = new List<string>();
@@ -67,8 +68,9 @@ public sealed class PhoneHold
         foreach (var k in _held.Keys.Where(k => k != InboxKey && !names.Contains(k)).ToList()) _held.Remove(k);
 
         if (parts.Count == 0) return new Result(null, false, held);
+        var count = Telegram.NewMailMessage(hits, parts, inboxUnread, groups.Sum(g => PhoneMessage.ImportantCount(g, keywords ?? Array.Empty<string>())));
         return detail > 0
-            ? new Result(PhoneMessage.Build(groups, inboxUnread, detail), true, held)
-            : new Result(Telegram.NewMailMessage(hits, parts, inboxUnread), false, held);
+            ? new Result(PhoneMessage.Build(groups, inboxUnread, detail, keywords), true, held, count)
+            : new Result(count, false, held, count);
     }
 }
